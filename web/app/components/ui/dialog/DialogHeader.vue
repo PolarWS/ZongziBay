@@ -10,7 +10,7 @@ const props = defineProps<{
 <template>
   <div
     data-slot="dialog-header"
-    :class="cn('flex flex-col gap-2 text-center sm:text-left', props.class)"
+    :class="cn('flex flex-col gap-2 pe-7 text-left sm:pe-6', props.class)"
   >
     <slot />
   </div>

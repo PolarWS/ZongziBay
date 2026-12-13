@@ -51,9 +51,7 @@ class Database:
         if os.path.exists(self.schema_path):
             try:
                 start = time.perf_counter()
-                logger.info("开始初始化数据库")
-                logger.info(f"数据库文件: {self.db_path}")
-                logger.info(f"初始化脚本: {self.schema_path}")
+                logger.debug("开始初始化数据库 path=%r schema=%r", self.db_path, self.schema_path)
 
                 with open(self.schema_path, "r", encoding="utf-8") as f:
                     sql_text = f.read()
@@ -71,24 +69,21 @@ class Database:
                         continue
                     statements.append(s)
 
-                logger.info(f"准备执行 SQL 语句: {len(statements)} 条（跳过 {skipped} 条 sqlite_sequence 相关语句）")
+                logger.debug("准备执行数据库初始化脚本 statements=%s skipped=%s", len(statements), skipped)
 
                 # 逐条执行，便于输出创建过程日志，并精确定位失败语句
                 for idx, stmt in enumerate(statements, start=1):
-                    preview = " ".join(stmt.split())
-                    if len(preview) > 120:
-                        preview = preview[:120] + "..."
-                    logger.info(f"执行 SQL ({idx}/{len(statements)}): {preview}")
+                    logger.debug("执行数据库初始化语句 index=%s total=%s", idx, len(statements))
                     cur.execute(stmt)
 
                 conn.commit()
                 elapsed_ms = int((time.perf_counter() - start) * 1000)
-                logger.info(f"数据库初始化成功（耗时 {elapsed_ms}ms）")
-            except Exception as e:
+                logger.info("数据库初始化完成 elapsed_ms=%s", elapsed_ms)
+            except Exception:
                 conn.rollback()
-                logger.exception(f"数据库初始化失败: {e}")
+                logger.exception("数据库初始化失败 path=%r schema=%r", self.db_path, self.schema_path)
         else:
-            logger.error(f"未找到数据库初始化脚本: {self.schema_path}")
+            logger.error("未找到数据库初始化脚本 schema=%r", self.schema_path)
 
     def insert_download_task(
         self, 
@@ -234,6 +229,45 @@ class Database:
         )
         rows = cur.fetchall()
         return [dict(row) for row in rows]
+
+    def replace_file_tasks(self, download_task_id: int, file_tasks: List[Dict[str, Any]]) -> None:
+        """Atomically replace placeholder file tasks after subtitle downloads finish."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self.get_conn()
+        cur = conn.cursor()
+        try:
+            cur.execute("DELETE FROM file_task WHERE downloadTaskId = ?", (download_task_id,))
+            for file_task in file_tasks:
+                cur.execute(
+                    """INSERT INTO file_task
+                    (downloadTaskId, sourcePath, targetPath, file_rename, file_status, errorMessage, createTime, updateTime)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        download_task_id,
+                        file_task.get("sourcePath", ""),
+                        file_task.get("targetPath", ""),
+                        file_task.get("file_rename", ""),
+                        file_task.get("file_status", "pending"),
+                        file_task.get("errorMessage"),
+                        now,
+                        now,
+                    ),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def update_download_task_source_path(self, task_id: int, source_path: str) -> None:
+        """Update the per-task working directory used by local subtitle downloads."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self.get_conn()
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE download_task SET sourcePath = ?, updateTime = ? WHERE id = ?",
+            (source_path, now, task_id),
+        )
+        conn.commit()
 
     def update_file_task_status(self, task_id: int, status: str, error_message: str = None) -> None:
         """更新文件任务状态"""
@@ -476,8 +510,10 @@ get_download_task_by_id = db.get_download_task_by_id
 get_active_tasks = db.get_active_tasks
 update_task_status = db.update_task_status
 get_file_tasks = db.get_file_tasks
+replace_file_tasks = db.replace_file_tasks
 update_file_task_status = db.update_file_task_status
 update_file_task_source_path = db.update_file_task_source_path
+update_download_task_source_path = db.update_download_task_source_path
 update_download_task_name_and_status = db.update_download_task_name_and_status
 update_file_tasks_by_download_task_id = db.update_file_tasks_by_download_task_id
 

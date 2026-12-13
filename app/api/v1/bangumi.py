@@ -1,11 +1,18 @@
 import logging
 from typing import List, Literal
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Path, Query
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 
 from app.schemas.bangumi import BangumiCalendarDay, BangumiSubjectDetail
 from app.schemas.base import BaseResponse, ErrorCode
+from app.services.bangumi_poster import (
+    POSTER_PATH_PATTERN,
+    BangumiPosterUnavailable,
+    get_bangumi_poster,
+)
 from app.services.bangumi_service import bangumi_service
 
 logger = logging.getLogger(__name__)
@@ -13,6 +20,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 SeasonName = Literal["winter", "spring", "summer", "autumn"]
+_poster_limiter = CapacityLimiter(6)
+
+
+@router.get("/poster/{width}/{cover_path:path}", include_in_schema=False)
+async def bangumi_poster(
+    width: Literal["320", "640"],
+    cover_path: str = Path(..., pattern=POSTER_PATH_PATTERN, max_length=96),
+):
+    try:
+        poster = await to_thread.run_sync(get_bangumi_poster, cover_path, int(width), limiter=_poster_limiter)
+    except BangumiPosterUnavailable:
+        logger.debug("生成 Bangumi 海报失败: %s", cover_path, exc_info=True)
+        return Response(status_code=502)
+    return Response(poster, media_type="image/webp", headers={"Cache-Control": "private, max-age=604800"})
 
 
 @router.get(

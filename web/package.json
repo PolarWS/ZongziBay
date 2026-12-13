@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "version": "1.0.0-rc.10",
+  "version": "1.1.0",
   "type": "module",
   "private": true,
   "scripts": {
@@ -33,6 +33,7 @@
     "@tailwindcss/vite": "^4.1.18",
     "@types/crypto-js": "^4.2.2",
     "@umijs/openapi": "^1.14.1",
+    "@vitejs/plugin-vue": "^6.0.3",
     "@vue/test-utils": "^2.4.11",
     "happy-dom": "^20.10.6",
     "tailwindcss": "^4.1.18",

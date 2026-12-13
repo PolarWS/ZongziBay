@@ -27,6 +27,7 @@ _API_TOKEN_SCOPE_REQUIRED: dict[str, str] = {
     "/api/v1/subtitle/sub/search": "search",
     "/api/v1/subtitle/user/quota": "search",
     "/api/v1/system/status": "read",
+    "/api/v1/system/updates": "read",
     "/api/v1/system/paths": "read",
     "/api/v1/system/rename-templates": "read",
     "/api/v1/system/trackers": "read",
@@ -80,12 +81,10 @@ def _verify_token_sync(token: str) -> Optional[str]:
 
 class JWTAuthMiddleware(BaseHTTPMiddleware):
     """
-    全局 JWT 认证中间件
-    - 仅拦截 /api/ 开头的请求
-    - 白名单中的路径无需认证，直接放行
-    - 支持 API Token（zbi_ 前缀），通过数据库验证
-    - 其余 API 请求必须携带有效的 Bearer Token 或 httpOnly Cookie
-    - 优先从 Cookie 读取 Token，其次从 Authorization 头读取
+    保护 API 和 MCP 请求，支持 JWT Cookie、Bearer JWT 与 API Token。
+
+    API Token 优先读取 Authorization 头，以免浏览器自动携带的 JWT Cookie
+    覆盖外部 MCP 客户端显式提供的 API Token。
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -105,9 +104,7 @@ class JWTAuthMiddleware(BaseHTTPMiddleware):
             if path == wp_clean or path.startswith(wp_clean + "/"):
                 return await call_next(request)
 
-        # 提取 Token：API Token（zbi_ 前缀）优先于 JWT Cookie
-        # 这样外部 MCP 客户端在 Authorization 头传 API Token 时不会
-        # 被浏览器自动携带的 JWT Cookie 覆盖
+        # API Token 优先于 Cookie，避免浏览器自动附带的 JWT 覆盖显式凭证。
         token: Optional[str] = None
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
@@ -167,6 +164,10 @@ class JWTAuthMiddleware(BaseHTTPMiddleware):
             if path == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/") or path.startswith(prefix):
                 required_scope = scope
                 break
+
+        # 查看更新信息只需 read，触发更新则需要 download。
+        if path == "/api/v1/system/updates" and request.method == "POST":
+            required_scope = "download"
 
         # 检查权限
         from app.core.token_auth import has_scope

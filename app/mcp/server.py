@@ -26,6 +26,7 @@ from app.services.bangumi_service import bangumi_service
 from app.services.assrt_service import assrt_service
 from app.core.db import get_download_tasks, get_download_task_by_id
 from app.core.config import config
+from app.core.logging_config import exception_summary
 
 logger = logging.getLogger("zongzibay.mcp")
 
@@ -40,6 +41,23 @@ mcp = FastMCP(
 
 piratebay_service = PirateBayService()
 anime_garden_service = AnimeGardenService()
+
+
+def _format_size(num_bytes: Any) -> str:
+    """把字节数格式化成人类可读字符串（Anime Garden 的 size 单位是字节）。"""
+    if num_bytes is None or num_bytes == "":
+        return "未知"
+    try:
+        value = float(num_bytes)
+    except (TypeError, ValueError):
+        return str(num_bytes)
+    if value <= 0:
+        return "未知"
+    for unit in ("KB", "MB", "GB", "TB"):
+        value /= 1024
+        if value < 1024:
+            return f"{value:.2f} {unit}"
+    return f"{value:.2f} PB"
 
 
 # ================================================================
@@ -75,22 +93,22 @@ async def search_torrents(
                     "leechers": int(item.get("leechers", 0)),
                 })
         except Exception as e:
-            logger.warning(f"PirateBay 搜索失败: {e}")
+            logger.debug("MCP 海盗湾搜索分支失败 error=%s", exception_summary(e))
 
     if source in ("anime", "all"):
         try:
-            anime_results = await asyncio.to_thread(anime_garden_service.search, query, page, 10)
-            for r in anime_results[:10]:
-                item = r.__dict__ if hasattr(r, "__dict__") else r
+            payload = await asyncio.to_thread(anime_garden_service.search, query, page, 10)
+            # AnimeGardenService.search 返回包含 resources 的结果对象。
+            for item in (payload.get("resources") or [])[:10]:
                 results.append({
                     "source": "anime_garden",
-                    "title": str(item.get("name", item.get("title", ""))),
+                    "title": str(item.get("title", "")),
                     "magnet": str(item.get("magnet", "")),
-                    "size": str(item.get("size", "")),
-                    "team": str(item.get("team", "")),
+                    "size": _format_size(item.get("size")),
+                    "team": str((item.get("fansub") or {}).get("name") or ""),
                 })
         except Exception as e:
-            logger.warning(f"Anime Garden 搜索失败: {e}")
+            logger.debug("MCP 动漫花园搜索分支失败 error=%s", exception_summary(e))
 
     if not results:
         return "未找到相关种子资源。"
@@ -100,7 +118,11 @@ async def search_torrents(
         source_label = "🏴‍☠️" if r["source"] == "piratebay" else "🌸"
         magnet_preview = r.get("magnet", "")[:60] + "..." if len(r.get("magnet", "")) > 60 else r.get("magnet", "")
         lines.append(f"{i}. {source_label} {r['title']}")
-        lines.append(f"   大小: {r.get('size', 'N/A')} | 种子: {r.get('seeders', 'N/A')} | Magnet: {magnet_preview}")
+        detail = f"   大小: {r.get('size', 'N/A')} | 种子: {r.get('seeders', 'N/A')}"
+        if r.get("team"):
+            detail += f" | 字幕组: {r['team']}"
+        detail += f" | Magnet: {magnet_preview}"
+        lines.append(detail)
     return "\n".join(lines)
 
 
@@ -456,8 +478,7 @@ async def search_subtitles(
     """
     require_scope("search")
     try:
-        # 服务层方法名是 search_subs（REST 端 assrt.py 也这么调），且返回 (items, total)
-        # 元组而非列表——此处原先调用不存在的 search_subtitles，该工具必然报错。
+        # search_subs 返回 (items, total)。
         page = max(1, page)
         items, total = await asyncio.to_thread(
             assrt_service.search_subs, keyword, (page - 1) * 15, 15

@@ -212,19 +212,19 @@ const statusText = computed(() => {
 
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-3xl max-h-[88vh] overflow-y-auto overflow-x-hidden overscroll-contain w-[92vw] rounded-xl p-0">
+    <DialogContent class="media-detail max-h-[min(54rem,calc(100dvh-2rem))] gap-0 overflow-y-auto overflow-x-hidden overscroll-contain p-0 sm:max-w-4xl max-sm:top-auto max-sm:bottom-0 max-sm:max-h-[calc(100dvh-1rem)] max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none">
       <!-- 背景图 -->
       <div
         v-if="backdropUrl"
-        class="relative h-40 sm:h-52 w-full overflow-hidden rounded-t-xl bg-muted"
+        class="relative h-28 w-full overflow-hidden bg-muted sm:h-48"
       >
         <img :src="backdropUrl" alt="" class="w-full h-full object-cover" />
         <div class="absolute inset-0 bg-gradient-to-t from-background via-background/50 to-transparent" />
       </div>
 
-      <div class="px-6 pb-6 min-w-0" :class="backdropUrl ? '-mt-16 relative' : 'pt-6'">
-        <div class="flex gap-4">
-          <div class="shrink-0 w-24 sm:w-28 rounded-lg overflow-hidden border border-border/50 shadow-lg bg-muted">
+      <div class="min-w-0 px-4 pb-6 sm:px-7" :class="backdropUrl ? '-mt-10 relative sm:-mt-20' : 'pt-6 sm:pt-8'">
+        <div class="grid grid-cols-[4.25rem_minmax(0,1fr)] items-start gap-3 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:gap-6">
+          <div class="overflow-hidden rounded-lg border border-border bg-muted">
             <img
               v-if="posterUrl"
               :src="posterUrl"
@@ -236,9 +236,9 @@ const statusText = computed(() => {
             </div>
           </div>
 
-          <div class="flex flex-col min-w-0 flex-1 pt-2 sm:pt-4">
+          <div class="flex min-w-0 flex-col pt-3 pe-8 sm:pt-6">
             <DialogHeader class="space-y-1 text-left">
-              <DialogTitle class="text-lg font-semibold tracking-tight leading-snug break-words">
+              <DialogTitle class="text-xl font-bold leading-snug tracking-tight [overflow-wrap:anywhere] sm:text-3xl">
                 {{ title }}
               </DialogTitle>
               <DialogDescription v-if="originalTitle && originalTitle !== title" class="text-sm break-words">
@@ -288,15 +288,15 @@ const statusText = computed(() => {
         <p v-if="tagline" class="mt-4 text-sm italic text-muted-foreground/90">“{{ tagline }}”</p>
 
         <!-- 简介 -->
-        <div class="mt-4">
-          <h3 class="text-sm font-semibold mb-1.5">剧情简介</h3>
+        <div class="mt-5 border-t border-border pt-4 sm:mt-6 sm:pt-5">
+          <h3 class="mb-2 text-base font-semibold">剧情简介</h3>
           <p class="text-sm text-muted-foreground leading-relaxed whitespace-pre-line break-words">
             {{ overview }}
           </p>
         </div>
 
         <!-- 附加信息 -->
-        <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+        <div class="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
           <div v-if="status" class="flex items-start gap-2 min-w-0">
             <span class="text-muted-foreground shrink-0 inline-flex items-center gap-1"><Activity class="size-3.5" />状态</span>
             <span class="font-medium break-words min-w-0">{{ statusText }}</span>
@@ -332,7 +332,7 @@ const statusText = computed(() => {
               v-show="canScrollLeft"
               type="button"
               aria-label="向左滚动"
-              class="group/btn absolute left-1.5 top-[34%] -translate-y-1/2 z-20 inline-flex items-center justify-center size-9 rounded-full bg-background/70 backdrop-blur-md border border-border/60 shadow-lg ring-1 ring-black/5 text-foreground/70 hover:text-foreground hover:bg-background hover:scale-110 active:scale-95 transition-all duration-200 cursor-pointer"
+              class="group/btn absolute left-1.5 top-[34%] -translate-y-1/2 z-20 inline-flex items-center justify-center size-9 rounded-full bg-background/70 backdrop-blur-md border border-border/60 text-foreground/70 hover:text-foreground hover:bg-background transition-colors cursor-pointer"
               @click="scrollCast('left')"
             >
               <ChevronLeft class="size-4 transition-transform duration-200 group-hover/btn:-translate-x-0.5" />
@@ -381,7 +381,7 @@ const statusText = computed(() => {
               v-show="canScrollRight"
               type="button"
               aria-label="向右滚动"
-              class="group/btn absolute right-1.5 top-[34%] -translate-y-1/2 z-20 inline-flex items-center justify-center size-9 rounded-full bg-background/70 backdrop-blur-md border border-border/60 shadow-lg ring-1 ring-black/5 text-foreground/70 hover:text-foreground hover:bg-background hover:scale-110 active:scale-95 transition-all duration-200 cursor-pointer"
+              class="group/btn absolute right-1.5 top-[34%] -translate-y-1/2 z-20 inline-flex items-center justify-center size-9 rounded-full bg-background/70 backdrop-blur-md border border-border/60 text-foreground/70 hover:text-foreground hover:bg-background transition-colors cursor-pointer"
               @click="scrollCast('right')"
             >
               <ChevronRight class="size-4 transition-transform duration-200 group-hover/btn:translate-x-0.5" />

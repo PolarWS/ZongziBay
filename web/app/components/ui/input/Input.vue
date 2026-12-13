@@ -6,6 +6,7 @@ import { cn } from "@/utils/cn"
 const props = defineProps<{
   defaultValue?: string | number
   modelValue?: string | number
+  controlSize?: 'sm' | 'lg'
   class?: HTMLAttributes["class"]
 }>()
 
@@ -17,6 +18,7 @@ const modelValue = useVModel(props, "modelValue", emits, {
   passive: true,
   defaultValue: props.defaultValue,
 })
+const controlHeight = { sm: 'h-8', lg: 'h-10' }
 </script>
 
 <template>
@@ -24,9 +26,8 @@ const modelValue = useVModel(props, "modelValue", emits, {
     v-model="modelValue"
     data-slot="input"
     :class="cn(
-      'file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-10 w-full min-w-0 rounded-lg border bg-transparent px-3 py-1 text-base shadow-sm transition-colors outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
-      'focus-visible:border-primary focus-visible:ring-0',
-      'aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive',
+      'form-field file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground disabled:cursor-not-allowed disabled:opacity-50',
+      controlSize ? controlHeight[controlSize] : 'h-9',
       props.class,
     )"
   >

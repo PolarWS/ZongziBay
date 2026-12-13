@@ -17,6 +17,7 @@ import AppPagination from '@/components/AppPagination.vue'
 import AppSkeletonGrid from '@/components/AppSkeletonGrid.vue'
 import MediaDetailDialog from '@/components/MediaDetailDialog.vue'
 import BangumiDetailDialog from '@/components/BangumiDetailDialog.vue'
+import BangumiPoster from '@/components/BangumiPoster.vue'
 import {
   getRecommendListCache,
   peekRecommendListCache,
@@ -195,6 +196,12 @@ const isCalendarView = computed(
 const listKinds = computed<readonly string[]>(() =>
   mediaType.value === 'anime' ? ANIME_KINDS : MOVIE_TV_KINDS
 )
+const listChoice = computed({ get: () => listKind.value, set: value => selectListKind(value) })
+const recommendations = [
+  { value: 'movie', label: '电影' },
+  { value: 'tv', label: '剧集' },
+  { value: 'anime', label: '动漫' },
+] as const
 
 // 该类型默认的列表种类
 const defaultKindFor = (t: 'movie' | 'tv' | 'anime') =>
@@ -460,7 +467,7 @@ const goMovieSearch = async (it: API.TMDBMovie) => {
   } else if (searchSource.value === 'assrt') {
     const name = chineseName || getMovieOriginal(it)
     if (!name) return
-    router.push({ path: '/subtitle', query: { q: name, tmdbName: chineseName, tmdbYear } })
+    router.push({ path: '/subtitle', query: { q: name, tmdbName: chineseName, tmdbYear, type: 'movie' } })
   } else {
     const name = chineseName || getMovieOriginal(it)
     if (!name) return
@@ -489,7 +496,10 @@ const goTvSearch = async (it: API.TMDBTV) => {
   } else if (searchSource.value === 'assrt') {
     const name = chineseName || getTvOriginal(it)
     if (!name) return
-    router.push({ path: '/subtitle', query: { q: name, tmdbName: chineseName, tmdbYear } })
+    router.push({
+      path: '/subtitle',
+      query: { q: name, tmdbName: chineseName, tmdbYear, type: mediaType.value === 'anime' ? 'anime' : 'tv' },
+    })
   } else {
     const name = chineseName || getTvOriginal(it)
     if (!name) return
@@ -514,7 +524,7 @@ const goBangumiSearch = (it: API.BangumiCalendarItem) => {
   if (searchSource.value === 'piratebay') {
     router.push({ path: '/piratebay', query: { q: name, tmdbName: name, tmdbYear } })
   } else if (searchSource.value === 'assrt') {
-    router.push({ path: '/subtitle', query: { q: name, tmdbName: name, tmdbYear } })
+    router.push({ path: '/subtitle', query: { q: name, tmdbName: name, tmdbYear, type: 'anime' } })
   } else {
     router.push({ path: '/anime', query: { q: name, tmdbName: name, tmdbYear } })
   }
@@ -603,33 +613,63 @@ onBeforeUnmount(() => {
     <h1 class="text-lg font-semibold mb-4">推荐</h1>
 
     <!-- 筛选条件 -->
-    <div class="mb-5 p-4 rounded-xl border border-border bg-muted/30 space-y-3">
+    <div class="mb-5 space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
+      <div class="space-y-2 lg:hidden">
+        <div role="group" aria-label="推荐类型" class="grid grid-cols-3 gap-1 rounded-lg border border-border bg-background p-1">
+          <button
+            v-for="type in recommendations"
+            :key="type.value"
+            type="button"
+            :aria-pressed="mediaType === type.value"
+            class="h-10 cursor-pointer rounded-md text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-primary/10 aria-pressed:text-primary"
+            @click="selectMediaType(type.value)"
+          >
+            {{ type.label }}
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="min-w-0 space-y-1">
+            <span class="block text-xs text-muted-foreground">列表</span>
+            <select v-model="listChoice" class="form-field h-11 pe-7">
+              <option v-for="kind in listKinds" :key="kind" :value="kind">{{ kindLabel(kind) }}</option>
+            </select>
+          </label>
+          <label class="min-w-0 space-y-1">
+            <span class="block text-xs text-muted-foreground">跳转</span>
+            <select v-model="searchSource" class="form-field h-11 pe-7">
+              <option value="piratebay">海盗湾</option>
+              <option value="anime">动漫花园</option>
+              <option value="assrt">ASSRT 字幕站</option>
+            </select>
+          </label>
+        </div>
+      </div>
       <!-- 第一行：类型 + 列表 | 跳转 -->
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div class="hidden flex-wrap items-center gap-x-6 gap-y-3 lg:flex">
         <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div class="flex items-center gap-2">
             <span class="text-sm text-muted-foreground shrink-0 w-8">类型</span>
             <div class="flex rounded-lg border border-border p-0.5 bg-background">
               <button
                 type="button"
-                class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-                :class="mediaType === 'movie' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+                :class="mediaType === 'movie' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
                 @click="selectMediaType('movie')"
               >
                 电影
               </button>
               <button
                 type="button"
-                class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-                :class="mediaType === 'tv' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+                :class="mediaType === 'tv' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
                 @click="selectMediaType('tv')"
               >
                 剧集
               </button>
               <button
                 type="button"
-                class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-                :class="mediaType === 'anime' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+                :class="mediaType === 'anime' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
                 @click="selectMediaType('anime')"
               >
                 动漫
@@ -643,8 +683,8 @@ onBeforeUnmount(() => {
                 v-for="k in listKinds"
                 :key="k"
                 type="button"
-                class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-                :class="listKind === k ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+                :class="listKind === k ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
                 @click="selectListKind(k)"
               >
                 {{ kindLabel(k) }}
@@ -657,24 +697,24 @@ onBeforeUnmount(() => {
           <div class="flex rounded-lg border border-border p-0.5 bg-background">
             <button
               type="button"
-              class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-              :class="searchSource === 'piratebay' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+              :class="searchSource === 'piratebay' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
               @click="searchSource = 'piratebay'"
             >
               海盗湾
             </button>
             <button
               type="button"
-              class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-              :class="searchSource === 'anime' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+              :class="searchSource === 'anime' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
               @click="searchSource = 'anime'"
             >
               动漫花园
             </button>
             <button
               type="button"
-              class="px-3 py-2 text-sm font-medium rounded-md transition-colors cursor-pointer"
-              :class="searchSource === 'assrt' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              class="h-8 px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
+              :class="searchSource === 'assrt' ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:text-foreground'"
               @click="searchSource = 'assrt'"
             >
               ASSRT字幕站
@@ -693,7 +733,7 @@ onBeforeUnmount(() => {
           <div class="relative" ref="yearMenuRef">
             <button
               type="button"
-              class="inline-flex h-9 min-w-[5.5rem] items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
+              class="inline-flex h-9 min-w-[5.5rem] items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer"
               @click.stop="yearMenuOpen = !yearMenuOpen"
             >
               {{ seasonYear }}
@@ -701,7 +741,7 @@ onBeforeUnmount(() => {
             </button>
             <div
               v-if="yearMenuOpen"
-              class="absolute left-0 top-full mt-1 w-28 max-h-56 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-md z-50"
+              class="absolute left-0 top-full mt-1 w-28 max-h-56 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-overlay z-50"
             >
               <div class="p-1">
                 <button
@@ -709,7 +749,7 @@ onBeforeUnmount(() => {
                   :key="y"
                   type="button"
                   class="flex w-full cursor-pointer select-none items-center rounded-md px-2.5 py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground"
-                  :class="seasonYear === y ? 'bg-green-500 text-white hover:bg-green-500 hover:text-white' : ''"
+                  :class="seasonYear === y ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : ''"
                   @click="selectSeasonYear(y)"
                 >
                   {{ y }}
@@ -718,18 +758,18 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex w-full min-w-0 items-center gap-2 sm:w-auto">
           <span class="text-sm text-muted-foreground shrink-0 w-8">季节</span>
-          <div class="flex flex-wrap gap-1 rounded-lg border border-border p-0.5 bg-background">
+          <div class="grid min-w-0 flex-1 grid-cols-4 gap-0.5 rounded-lg border border-border bg-background p-0.5">
             <button
               v-for="s in SEASON_KEYS"
               :key="s"
               type="button"
-              class="px-3 py-2 text-sm font-medium rounded-md transition-colors"
+              class="h-10 min-w-0 rounded-md px-1 text-sm font-medium transition-colors sm:h-8 sm:px-3"
               :disabled="!isSeasonAvailable(seasonYear, s)"
               :class="[
                 seasonKey === s
-                  ? 'bg-green-500 text-white shadow-sm cursor-pointer'
+                  ? 'bg-primary/10 text-primary cursor-pointer'
                   : isSeasonAvailable(seasonYear, s)
                     ? 'text-muted-foreground hover:text-foreground cursor-pointer'
                     : 'text-muted-foreground/35 cursor-not-allowed',
@@ -765,7 +805,7 @@ onBeforeUnmount(() => {
               <h3 class="text-lg font-bold tracking-tight">{{ day.weekday.cn || day.weekday.ja || day.weekday.en }}</h3>
               <span
                 v-if="listKind === 'calendar_week' && day.weekday.id === todayWeekdayId"
-                class="inline-flex items-center gap-1 rounded-full bg-green-500 px-2 py-0.5 text-xs font-semibold text-white shadow-sm shadow-green-500/30"
+                class="inline-flex items-center gap-1 rounded-full bg-green-500 px-2 py-0.5 text-xs font-semibold text-white"
               >
                 <span class="size-1.5 rounded-full bg-white" />
                 今天
@@ -781,22 +821,11 @@ onBeforeUnmount(() => {
               v-for="(it, idx) in day.items"
               :key="(it.id ?? 0) + '-' + idx"
               v-reveal="idx"
-              class="cv-auto group relative rounded-xl border border-border bg-card shadow-sm overflow-hidden transition-[box-shadow,transform,border-color] duration-300 hover:shadow-md hover:-translate-y-1 hover:border-primary/50 cursor-pointer flex flex-col h-full"
+              class="cv-auto group relative rounded-xl border border-border bg-card overflow-hidden transition-colors hover:border-primary/60 cursor-pointer flex flex-col h-full"
               @click="goBangumiSearch(it)"
             >
               <div class="aspect-[2/3] overflow-hidden bg-muted relative">
-                <img
-                  v-if="it.image"
-                  :src="it.image"
-                  alt=""
-                  referrerpolicy="no-referrer"
-                  class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <div v-else class="w-full h-full flex items-center justify-center bg-muted text-muted-foreground text-sm">
-                  无海报
-                </div>
+                <BangumiPoster :key="it.image ?? ''" :image="it.image" />
                 <div
                   v-if="formatRating(it.score)"
                   class="absolute top-2 left-2 inline-flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-xs font-semibold text-amber-300"
@@ -840,7 +869,7 @@ onBeforeUnmount(() => {
         v-for="(it, idx) in items"
         :key="(mediaType === 'movie' ? (it as API.TMDBMovie).id : (it as API.TMDBTV).id) + '-' + idx"
         v-reveal="idx"
-        class="cv-auto group relative rounded-xl border border-border bg-card shadow-sm overflow-hidden transition-[box-shadow,transform,border-color] duration-300 hover:shadow-md hover:-translate-y-1 hover:border-primary/50 cursor-pointer flex flex-col h-full"
+        class="cv-auto group relative rounded-xl border border-border bg-card overflow-hidden transition-colors hover:border-primary/60 cursor-pointer flex flex-col h-full"
         @click="onCardClick(it)"
       >
         <div class="aspect-[2/3] overflow-hidden bg-muted relative">

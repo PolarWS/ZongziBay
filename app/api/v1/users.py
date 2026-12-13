@@ -115,11 +115,9 @@ async def login_for_access_token(
     conf_username = config.get("security.username")
     conf_password = config.get("security.password")
 
-    logger.info(f"登录尝试: username={form_data.username}, config_username={conf_username}, password_len={len(form_data.password)}, config_password_is_hashed={is_hashed(conf_password or '')}")
-
     # 使用 bcrypt 验证密码（后续前端均已做 SHA-256，此处直接做 bcrypt 校验）
     if form_data.username != conf_username or not verify_password(form_data.password, conf_password or ""):
-        logger.warning(f"登录失败: username_match={form_data.username == conf_username}")
+        logger.warning("登录失败 ip=%r", client_ip)
 
         # 如果存储的是旧版 PBKDF2 哈希（rc.6 及之前），新前端传 SHA-256 后无法验证
         if is_pbkdf2_hash(conf_password or ""):
@@ -164,6 +162,7 @@ async def login_for_access_token(
     _set_refresh_token_cookie(response, refresh_token)
 
     token_data = Token(access_token=access_token, token_type="bearer")
+    logger.info("登录成功 ip=%r", client_ip)
     return BaseResponse.success(data=token_data)
 
 

@@ -4,6 +4,7 @@
 所有接口需要 JWT 认证（通过 Web 设置页访问）。
 """
 
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -21,6 +22,7 @@ from app.schemas.base import BaseResponse
 from app.core.security import get_current_user
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class CreateTokenRequest(BaseModel):
@@ -78,6 +80,7 @@ async def create_token(
         scopes=body.scopes,
         expires_at=expires_at,
     )
+    logger.info("已创建 API Token token_id=%s scope=%s expires_at=%s", token_id, body.scopes, expires_at)
 
     return BaseResponse.success(data=CreateTokenResponse(
         id=token_id,
@@ -123,6 +126,7 @@ async def toggle_token(
     success = update_api_token_status(token_id, is_active)
     if not success:
         raise HTTPException(status_code=404, detail="Token 不存在")
+    logger.info("已更新 API Token 状态 token_id=%s active=%s", token_id, is_active)
     return BaseResponse.success(message="已启用" if is_active else "已禁用")
 
 
@@ -135,4 +139,5 @@ async def remove_token(
     success = delete_api_token(token_id)
     if not success:
         raise HTTPException(status_code=404, detail="Token 不存在")
+    logger.info("已删除 API Token token_id=%s", token_id)
     return BaseResponse.success(message="Token 已删除")

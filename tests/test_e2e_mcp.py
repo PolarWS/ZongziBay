@@ -1,33 +1,11 @@
 """
 端到端测试：API Token 管理、MCP Server 权限控制和工具调用
 """
-import os
-import sys
-import tempfile
-
-os.environ["PYTHONIOENCODING"] = "utf-8"
-os.environ["APP_ENV"] = "dev"
-
-# 临时数据库
-_test_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-_test_db.close()
-os.environ["ZONGZI_DATABASE_PATH"] = os.path.abspath(_test_db.name)
-
-import bcrypt
-os.environ["ZONGZI_SECURITY_USERNAME"] = "admin"
-os.environ["ZONGZI_SECURITY_PASSWORD"] = bcrypt.hashpw(
-    "password123".encode("utf-8"), bcrypt.gensalt(rounds=12)
-).decode("utf-8")
-
-from app.core import db
-from app.main import app
-from fastapi.testclient import TestClient
-
-db.init_db()
-db.ensure_api_token_table()
+from unittest.mock import Mock
 
 import pytest
-from contextvars import ContextVar
+
+from app.api.v1 import piratebay
 
 # 导入 MCP 认证模块和工具
 from app.mcp.auth import (
@@ -38,10 +16,6 @@ from app.mcp.auth import (
     MCP_TOOL_SCOPES,
 )
 from app.core.token_auth import has_scope, SCOPE_HIERARCHY
-
-TEST_USERNAME = "admin"
-TEST_PASSWORD = "password123"
-
 
 # ================================================================
 # 1. 单元测试：权限体系
@@ -275,16 +249,9 @@ class TestE2E:
     """API Token + MCP 端到端测试"""
 
     @pytest.fixture(autouse=True)
-    def setup(self):
-        self.client = TestClient(app)
-        # 登录获取 JWT
-        resp = self.client.post("/api/v1/users/login", data={
-            "username": TEST_USERNAME,
-            "password": TEST_PASSWORD,
-        })
-        data = resp.json()
-        assert data["code"] == 200, f"Login failed: {data}"
-        self.jwt_token = data["data"]["access_token"]
+    def setup(self, client, token):
+        self.client = client
+        self.jwt_token = token
         self.jwt_auth = {"Authorization": f"Bearer {self.jwt_token}"}
 
     # ===== 辅助方法 =====
@@ -434,8 +401,10 @@ class TestE2E:
 
         self._cleanup_token(rid)
 
-    def test_search_scope_can_access_search_apis(self):
+    def test_search_scope_can_access_search_apis(self, monkeypatch):
         """search scope 可访问 search 和 read 接口"""
+        search = Mock(return_value=[])
+        monkeypatch.setattr(piratebay.service, "search", search)
         raw, tid = self._create_token("Search Token", "search")
         auth = {"Authorization": f"Bearer {raw}"}
 
@@ -444,9 +413,10 @@ class TestE2E:
         assert r.json()["code"] == 200
 
         # search: OK
-        r = self.client.get("/api/v1/piratebay/search?keyword=test", headers=auth)
-        # 可能返回 200（成功）或外部服务错误，但不应是 40100
-        assert r.json()["code"] != 40100, f"Search API rejected: {r.json()}"
+        r = self.client.get("/api/v1/piratebay/search", params={"q": "test"}, headers=auth)
+        assert r.json()["code"] == 200
+        assert r.json()["data"] == []
+        search.assert_called_once_with(query="test")
 
         # download: REJECTED
         r = self.client.post("/api/v1/magnet/download", json={
@@ -463,9 +433,8 @@ class TestE2E:
         })
         assert r.json()["code"] == 40100, f"Bogus token: {r.json()}"
 
-        # Missing token (use fresh client without cookies)
-        from fastapi.testclient import TestClient
-        r = TestClient(app).get("/api/v1/tasks/list")
+        self.client.cookies.clear()
+        r = self.client.get("/api/v1/tasks/list")
         assert r.json()["code"] == 40100, f"No token: {r.json()}"
 
     def test_disabled_token(self):
@@ -484,8 +453,8 @@ class TestE2E:
 
     def test_mcp_endpoint_auth(self):
         """MCP 端点认证：无 token 时拒绝"""
-        from fastapi.testclient import TestClient
-        r = TestClient(app).get("/mcp/sse")
+        self.client.cookies.clear()
+        r = self.client.get("/mcp/sse")
         assert r.json()["code"] == 40100, f"Expected 40100: {r.json()}"
 
     # 注意: 以下 SSE 连接测试无法用 TestClient 运行，因为 SSE 是长连接协议。

@@ -63,7 +63,7 @@ class LoginRateLimiter:
 
             for ip in expired_ips:
                 del self._entries[ip]
-                logger.debug(f"限流记录已清理: {ip}")
+                logger.debug("限流记录已清理 ip=%r", ip)
 
     def check(self, ip: str) -> tuple[bool, str]:
         """
@@ -89,7 +89,7 @@ class LoginRateLimiter:
                 remaining = int(entry.blocked_until - now)
                 minutes = remaining // 60
                 seconds = remaining % 60
-                logger.warning(f"IP {ip} 处于封禁期，剩余 {minutes} 分 {seconds} 秒")
+                logger.debug("已拦截封禁期间的登录 ip=%r remaining_seconds=%s", ip, remaining)
                 return False, f"登录尝试过于频繁，请等待 {minutes} 分 {seconds} 秒后再试"
 
             # 清理窗口外的旧记录
@@ -103,17 +103,17 @@ class LoginRateLimiter:
             # 超过限制则封禁
             if attempt_count > _MAX_ATTEMPTS:
                 entry.blocked_until = now + _BLOCK_SECONDS
-                logger.warning(f"IP {ip} 登录次数达到 {attempt_count} 次，封禁 {_BLOCK_SECONDS // 60} 分钟")
+                logger.warning("已触发登录限流 ip=%r attempts=%s block_seconds=%s", ip, attempt_count, _BLOCK_SECONDS)
                 return False, f"登录尝试过于频繁，请等待 {_BLOCK_SECONDS // 60} 分钟后再试"
 
-            logger.debug(f"IP {ip} 登录尝试 {attempt_count}/{_MAX_ATTEMPTS}")
+            logger.debug("登录限流计数 ip=%r attempts=%s limit=%s", ip, attempt_count, _MAX_ATTEMPTS)
             return True, ""
 
     def reset(self, ip: str):
         """手动重置某个 IP 的限流记录（调试用）"""
         with self._cleanup_lock:
             self._entries.pop(ip, None)
-            logger.info(f"已手动重置 IP {ip} 的限流记录")
+            logger.debug("已重置登录限流记录 ip=%r", ip)
 
 
 # 模块级单例

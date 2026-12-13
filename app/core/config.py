@@ -131,7 +131,7 @@ class Config:
                             config[key] = env_value
                     else:
                         config[key] = env_value
-                    logger.info(f"配置项 {key} 已被环境变量 {env_var_name} 覆盖")
+                    logger.debug("配置项已从环境变量读取 variable=%r", env_var_name)
 
     def _all_keys_set(self, d: Dict, prefix: str = "") -> set:
         """递归收集所有叶子键路径（点号分隔），用于检测缺项"""
@@ -158,7 +158,8 @@ class Config:
         default_config = self._load_default_config()
 
         # 基础配置文件（无环境变量时）
-        docker_config_path = os.path.join(root_dir, "config", "config.yml")
+        data_dir = os.environ.get("ZONGZIBAY_DATA_DIR", os.path.join(root_dir, "config"))
+        docker_config_path = os.path.join(data_dir, "config.yml")
         root_config_path = os.path.join(root_dir, "config.yml")
         target_config_path = root_config_path
         if os.path.exists(docker_config_path):
@@ -168,7 +169,7 @@ class Config:
         env = os.getenv("APP_ENV")
         if env:
             env_filename = f"config-{env}.yml"
-            docker_env_path = os.path.join(root_dir, "config", env_filename)
+            docker_env_path = os.path.join(data_dir, env_filename)
             root_env_path = os.path.join(root_dir, env_filename)
             if os.path.exists(docker_env_path):
                 target_config_path = docker_env_path
@@ -183,7 +184,9 @@ class Config:
                     user_config = yaml.safe_load(f) or {}
                     logger.info(f"已加载基础配置: {target_config_path}")
             except Exception as e:
-                logger.error(f"加载基础配置失败: {e}")
+                mark = getattr(e, "problem_mark", None)
+                logger.error("加载基础配置失败 path=%r error=%s line=%s", target_config_path,
+                             type(e).__name__, mark.line + 1 if mark else None)
         else:
             logger.warning(f"基础配置文件未找到: {target_config_path}，将使用默认配置并创建文件")
 
@@ -199,7 +202,8 @@ class Config:
                 with open(target_config_path, "w", encoding="utf-8") as f:
                     yaml.dump(base_config, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
                 if missing:
-                    logger.info(f"配置完整性已修复，补全缺失项: {missing}")
+                    logger.info("已补全缺失配置项 count=%s", len(missing))
+                    logger.debug("已补全的配置项 keys=%r", sorted(missing))
                 elif password_upgraded:
                     logger.info("已将明文登录密码自动升级并写回配置文件")
                 else:
@@ -321,7 +325,7 @@ class Config:
             # 表现为「用环境变量注入密码的 Docker 部署，初始化完成后登录不上」。
             self._hash_env_password_if_needed(runtime)
             self._config = runtime
-            logger.info(f"配置已保存: {self._config_path}")
+            logger.debug("配置文件已保存 path=%r", self._config_path)
         except Exception as e:
             logger.error(f"保存配置失败: {e}")
             raise

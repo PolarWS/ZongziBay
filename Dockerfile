@@ -1,5 +1,5 @@
 # Stage 1: Build Frontend
-FROM node:20-alpine AS frontend-builder
+FROM node:24-alpine AS frontend-builder
 
 WORKDIR /web
 
@@ -7,7 +7,7 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 
 # Install dependencies
-RUN npm install --registry=https://registry.npmmirror.com
+RUN npm ci --registry=https://registry.npmmirror.com
 
 # Copy the rest of the frontend code
 COPY web .
@@ -27,6 +27,7 @@ ENV TZ=${TZ}
 # Install system dependencies and set timezone
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tzdata \
+    libarchive-tools \
     && ln -snf "/usr/share/zoneinfo/$TZ" /etc/localtime && echo "$TZ" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 

@@ -7,7 +7,7 @@
 #   3. Actions 里手动 Run     —— 指定版本号重发
 #
 # 一次发版做这些事：
-#   版本一致性校验 → 后端 pytest → 前端 vitest → 多架构构建（amd64 + arm64）
+#   版本一致性校验 → 后端 pytest、前端 Vitest 与在线更新包 → 多架构构建（amd64 + arm64）
 #   → 推送 Docker Hub → 校验 manifest → 自动打 tag → 创建 GitHub Release
 #
 # 一次性配置（Settings → Secrets and variables → Actions）：
@@ -38,9 +38,8 @@ env:
   IMAGE_NAME: polarws/zongzibay
   PLATFORMS: linux/amd64,linux/arm64
 
-# 需要写仓库：推 tag、建 Release
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ─── 1. 解析版本号并做一致性校验 ─────────────────────────────
@@ -134,25 +133,26 @@ jobs:
     name: 后端测试
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
 
       - name: 安装依赖
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
       - name: pytest
         run: python -m pytest tests/ -v --tb=short
 
   test-frontend:
-    name: 前端测试
+    name: 前端测试与在线更新包
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -161,7 +161,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -169,7 +169,38 @@ jobs:
         run: npm ci
 
       - name: vitest
-        run: npx vitest run
+        run: npm test
+
+      - name: 生成静态前端
+        run: |
+          npm run generate
+          test -s .output/public/index.html
+
+      - name: 生成在线更新包
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            staging="dist/${arch}"
+            mkdir -p "$staging/zongzibay/web/.output"
+            cp -R app sql "$staging/zongzibay/"
+            cp -R web/.output/public "$staging/zongzibay/web/.output/"
+            cp VERSION requirements.txt script/entrypoint.sh "$staging/zongzibay/"
+            # 更新服务允许 public 目录及其内容，归档时直接指定 public。
+            tar -czf "dist/zongzibay_${arch}.tar.gz" -C "$staging" \
+              zongzibay/app zongzibay/sql zongzibay/web/.output/public \
+              zongzibay/VERSION zongzibay/requirements.txt zongzibay/entrypoint.sh
+          done
+
+      - name: 保存在线更新包
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-packages
+          path: dist/zongzibay_*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   # ─── 3. 多架构构建并推送 Docker Hub ──────────────────────────
   publish:
@@ -256,10 +287,18 @@ jobs:
     name: 打 tag 并创建 Release
     needs: [version, publish]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: 下载在线更新包
+        uses: actions/download-artifact@v4
+        with:
+          name: update-packages
+          path: dist
 
       - name: 创建并推送 tag
         shell: bash
@@ -286,16 +325,17 @@ jobs:
           PRERELEASE: ${{ needs.version.outputs.is_prerelease }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，跳过"
-            exit 0
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            args=(--title "ZongziBay $VERSION" --generate-notes)
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$TAG" "${args[@]}"
           fi
-
-          args=(--title "ZongziBay $VERSION" --generate-notes)
-          if [[ "$PRERELEASE" == "true" ]]; then
-            args+=(--prerelease)
-          fi
-          gh release create "$TAG" "${args[@]}"
+          gh release upload "$TAG" \
+            dist/zongzibay_amd64.tar.gz \
+            dist/zongzibay_arm64.tar.gz \
+            --clobber
 
           # 在自动生成的变更列表后面补一段 Docker 拉取说明
           body="$(mktemp)"

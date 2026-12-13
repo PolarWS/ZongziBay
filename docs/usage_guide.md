@@ -1,94 +1,66 @@
-## ZongziBay 项目使用教程
+# ZongziBay 使用教程
 
-本文档面向「直接想用」的用户，教你使用 **Docker 镜像** `polarws/zongzibay:latest` 一步启动服务，并在 Web 设置页完成后续配置。
+## 准备工作
 
----
+- 一台装了 Docker 的 NAS 或服务器。
+- 已运行的 qBittorrent、Transmission 或 Aria2。准备好粽子湾可访问的地址，以及下载器需要的账号、密码或 RPC 密钥。
+- 宿主机上的下载目录和媒体归档目录。TMDB 和 Assrt 的配置可在向导里完成，也可以填入自己的密钥。[API Key 获取指南](api_keys_guide.md)
 
-## 一、准备工作
+## 启动容器
 
-- **已安装 Docker**
-  - Linux / macOS：安装 Docker Engine 或 Docker Desktop
-  - Windows：建议安装 Docker Desktop（启用 WSL2）
-- **已运行 qBittorrent**（稍后在设置页填地址和账号即可）
-- **已准备好 TMDB / Assrt 等 Key、Token**  
-  获取方式见《[API Key 获取指南](api_keys_guide.md)》。
-
----
-
-## 二、拉取镜像
-
-```bash
-docker pull polarws/zongzibay:latest
-```
-
----
-
-## 三、启动服务（最简命令）
-
-你只需要把容器的 `8000` 端口映射出来即可，其他配置都可以在 Web 页面里完成。
-
-#### 1. 基本启动命令
+以下以 `/srv/downloads` 和 `/srv/media` 为例，按你的目录修改 `-v` 左侧的路径。
 
 ```bash
 docker run -d \
-  --name ZongziBay \
+  --name zongzibay \
+  --restart unless-stopped \
   -p 8000:8000 \
-  -v /保存项目配置的路径:/app/config \
-  -v /保存视频的路径:/与qBittorrent一致(这里可以写多个) \
+  -v /srv/zongzibay/config:/app/config \
+  -v /srv/downloads:/downloads \
+  -v /srv/media:/media \
   polarws/zongzibay:latest
 ```
 
-#### 2. 完整示例
+| 容器内路径 | 用途 |
+| --- | --- |
+| `/app/config` | 保存配置与 SQLite 数据库 |
+| `/downloads` | 下载器保存文件的位置 |
+| `/media` | 电影、剧集和番剧的归档位置 |
 
-```bash
-docker run -d \
-  --name ZongziBay \
-  -p 8000:8000 \
-  -v /config:/app/config \
-  -v /video:/video \
-  -v /temp:/temp \
-  polarws/zongzibay:latest
-```
+如果下载器也在容器中，让它把同一个宿主机下载目录挂到 `/downloads`。使用下载器移动归档时，也把归档目录挂到下载器的 `/media`，并确保有写权限。如果需要排查启动或下载问题，可以运行 `docker logs zongzibay`，或在容器启动参数中添加 `-e ZONGZIBAY_LOG_LEVEL=DEBUG`。
 
-对应的 qBittorrent 目录挂载应保持一致，例如：
+## 首次配置
 
-```bash
-  -v /video:/video \
-  -v /temp:/temp \
-```
+1. 打开 `http://服务器地址:8000`，进入初始化向导并创建管理员。
+2. 选择下载器，填写连接信息并测试。使用 Docker 时，地址应从粽子湾容器内可访问，例如两个容器在同一 Docker 网络上时可使用下载器的服务名。
+3. 配置 TMDB 和 Assrt。TMDB 用于影片元数据，Assrt 用于字幕。
+4. 填写下载和归档目录。按上面的挂载示例，可以用 `/downloads` 作为默认下载目录，再用 `/media/电影`、`/media/剧集` 和 `/media/番剧` 分别归档。
+5. 在「连通性」页点击「开始测试」，完成后登录。
 
----
+<a href="image/setting_3.png"><img src="image/setting_3.png" width="740" alt="初始化目录步骤全页，包含根路径、下载路径、归档路径和步骤导航"></a>
 
-## 四、访问 Web 界面
+[查看登录页](image/login.png)
 
-容器启动成功后，浏览器访问（localhost改成你的地址）：
+## 搜索资源和创建任务
 
-- `http://localhost:8000` —— ZongziBay Web 界面
+可以在首页从片名开始搜索，也可以在资源详情里打开磁链解析。首页任务列表会显示下载、做种、完成与文件失败等状态。
 
----
+[查看首页](image/ZongziBay_home.png) · [搜索结果](image/resource_search.png) · [资源详情](image/resource_detail.png)
 
-## 五、在 Web 设置页完成配置
+1. 解析完成后，勾选要下载的文件。使用树形视图可以按文件夹全选，文件夹上的减号代表只选中了部分文件。
+2. 点击「智能重命名」预览归档名称。单个文件可手动改名，也可用「撤销」恢复。
+3. 确认任务类型、下载路径和归档路径，再点击「创建任务」。
 
-### 1. 引导页面
+[![磁链解析全页，包含资源信息、文件列表、任务设置和创建任务](image/magnet_files.png)](image/magnet_files.png)
 
-首次进入，系统会直接进入引导页设置，你需要根据引导页去配置各项内容，以下是注意事项
+[树形视图全页](image/magnet_tree.png) · [手机磁链解析全页](image/magnet_mobile.png)
 
-- 修改登录的账号、密码、JWT 密钥
-- 填写 qBittorrent 的账号、密码
-- TMDB：用于影片海报、简介等元数据，填写 API Key
-- Assrt：用于字幕自动搜索与下载，填写你的 Token
-- 《[API Key 获取指南（TMDB / Assrt）](api_keys_guide.md)》
-- 需要你**指定下载目录**，以及电影 / 剧集 / 动漫的归档目录
-- 确保这些路径同时对 qBittorrent 和 ZongziBay 可访问
+qBittorrent 和 Transmission 支持通过下载器重命名与移动归档。Aria2 使用复制归档，下载目录与归档目录会分别占用磁盘空间。
 
-![目录设置](image/setting_3.png)
+## 修改设置
 
-填写完成后请自行点击最后一步的 **「开始测试」按钮进行测试** ，确保连接成功
+点击首页右上角的齿轮，进入设置后可以切换下载器，以及调整服务、路径和重命名模板。[查看设置入口](image/setting_1.png)
 
+<a href="image/settings_downloader.png"><img src="image/settings_downloader.png" width="740" alt="下载器设置全页，包含设置导航、下载器选择、连接参数和保存操作"></a>
 
-### 1. 其他设置
-如果需要进行其他的设置，设置页面由此进入
-
-![Web 设置页示意](image/setting_1.png)
-
-配置完成后，就可以在页面里搜索资源、下发到 qBittorrent、查看进度，并享受自动整理和字幕下载功能。
+界面截图使用示例数据。

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from app.core.downloader.base import BaseDownloader, DownloaderCapabilities, TorrentFile
+from app.core.logging_config import exception_summary
 from app.schemas.base import BusinessException, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -74,26 +75,26 @@ class QBittorrentDownloader(BaseDownloader):
                 self.authenticated = True
                 return True
             if response.status_code == 401:
-                logger.error("qBittorrent 登录失败 (401): 用户名或密码错误")
+                logger.warning("qBittorrent 登录失败 status=401，用户名或密码错误")
                 return False
             if response.status_code == 200:
                 if "Fails." in response.text:
-                    logger.error("qBittorrent 登录失败: 用户名或密码错误")
+                    logger.warning("qBittorrent 登录失败 status=200，用户名或密码错误")
                     return False
                 if "Ok." in response.text:
                     self.authenticated = True
                     return True
-                logger.warning(f"qBittorrent 登录响应未知内容: {response.text}")
+                logger.warning("qBittorrent 返回无法识别的登录响应 status=200")
                 return False
             if response.status_code == 403:
-                logger.error(f"qBittorrent 登录被拒绝 (IP 可能被封禁): {response.text}")
+                logger.warning("qBittorrent 登录被拒绝 status=403")
                 raise BusinessException(code=ErrorCode.SYSTEM_ERROR, message=f"qBittorrent IP被封禁: {response.text}")
-            logger.error(f"qBittorrent 登录失败: 状态码 {response.status_code}, 响应: {response.text}")
+            logger.warning("qBittorrent 登录失败 status=%s", response.status_code)
             return False
         except BusinessException:
             raise
         except Exception as e:
-            logger.error(f"qBittorrent 连接异常: {e}")
+            logger.debug("qBittorrent 登录请求失败 error=%s", exception_summary(e))
             return False
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
@@ -104,7 +105,7 @@ class QBittorrentDownloader(BaseDownloader):
 
         # 仅在 Cookie 会话模式下处理 session 过期重连
         if not self.api_key and response.status_code in (401, 403):
-            logger.warning(f"qBittorrent 请求返回 {response.status_code}，尝试重新登录后重试")
+            logger.debug("qBittorrent 会话请求被拒绝，将重新登录并重试 status=%s", response.status_code)
             self.authenticated = False
             self.ensure_logged_in()
             response = self.session.request(method, url, **kwargs)
@@ -175,7 +176,7 @@ class QBittorrentDownloader(BaseDownloader):
             response = self._request("GET", url, params=params, timeout=10)
             response.raise_for_status()
         except Exception as e:
-            logger.error(f"qBittorrent 获取种子信息失败: {e}")
+            logger.warning("qBittorrent 获取种子信息失败 hash=%r error=%s", torrent_hash, exception_summary(e))
             return None
         data = response.json()
         if data and len(data) > 0:

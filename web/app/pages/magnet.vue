@@ -5,12 +5,13 @@ import { getPathConfigApiV1SystemPathsGet as getSystemPaths, getRenameTemplatesA
 import { assrtDetail, assrtDownloadBatch } from '@/api/assrt'
 import AppLoadingOverlay from '@/components/AppLoadingOverlay.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
+import AppSelect from '@/components/AppSelect.vue'
+import FileTypeIcon from '@/components/FileTypeIcon.vue'
+import ResourceMeta from '@/components/ResourceMeta.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
   Dialog,
   DialogContent,
@@ -26,6 +27,7 @@ import {
   Files,
   User,
   Clock,
+  CalendarDays,
   Tag,
   Film,
   Magnet,
@@ -34,6 +36,20 @@ import {
   List,
   FolderTree,
   Pencil,
+  Copy,
+  ChevronDown,
+  Captions,
+  FolderDown,
+  FolderInput,
+  WandSparkles,
+  Undo2,
+  Plus,
+  Check,
+  X,
+  DownloadCloud,
+  Tv,
+  Clapperboard,
+  Folder,
 } from 'lucide-vue-next'
 
 import { toast } from 'vue-sonner'
@@ -45,6 +61,12 @@ const router = useRouter()
 
 // 响应式状态：任务类型、路径、视图与文件列表
 const selectedType = ref('movie')
+const taskTypes = [
+  { value: 'movie', label: '电影', icon: Film },
+  { value: 'tv', label: '剧集', icon: Tv },
+  { value: 'anime', label: '番剧', icon: Clapperboard },
+  { value: 'default', label: '默认', icon: Folder },
+]
 const editableYear = ref('')
 const customSourcePath = ref('')
 const customTargetPath = ref('')
@@ -77,6 +99,36 @@ const editRenameExt = ref('')
 const history = ref<string[]>([])
 const customKeywords = ref<string[]>([])
 const newKeyword = ref('')
+const editingFileIndex = ref<number | null>(null)
+let filenameBeforeEdit = ''
+const selectedFileCount = computed(() => files.value.filter(file => file.checked).length)
+const hasSubtitlePackage = computed(() => isSubtitleMode.value && files.value.some(file => file.fileIndex === null))
+
+watch(() => route.fullPath, () => { editingFileIndex.value = null })
+
+async function editFilename(index: number) {
+  filenameBeforeEdit = files.value[index]?.newName ?? ''
+  editingFileIndex.value = index
+  await nextTick()
+  document.getElementById(`file-name-${index}`)?.focus()
+}
+
+async function finishFilenameEdit(index: number, cancel = false) {
+  const file = files.value[index]
+  if (cancel && file) file.newName = filenameBeforeEdit
+  editingFileIndex.value = null
+  await nextTick()
+  document.getElementById(`edit-file-name-${index}`)?.focus()
+}
+
+async function copyMagnetLink() {
+  try {
+    await navigator.clipboard.writeText(magnet.value)
+    toast.success('已复制磁力链接')
+  } catch {
+    toast.error('复制失败，请展开链接后手动复制')
+  }
+}
 
 // 默认勾选的视频扩展名，字幕按单独逻辑处理
 const defaultCheckedExts = [
@@ -106,9 +158,11 @@ const subtitleId = computed(() => {
 const isSubtitleMode = computed(() => subtitleId.value != null && !magnet.value.trim())
 const tmdbName = computed(() => (route.query.tmdbName as string) || '')
 const tmdbYear = computed(() => (route.query.tmdbYear as string) || '')
+const routeType = computed(() => route.query.type as string)
 const category = computed(() => (route.query.category as string) || '')
 const source = computed(() => (route.query.source as string) || '')
 const defaultType = computed(() => {
+  if (['movie', 'tv', 'anime', 'default'].includes(routeType.value)) return routeType.value
   if (source.value === 'anime') return 'anime'
   if (['205', '208'].includes(category.value)) return 'tv'
   return 'movie'
@@ -242,6 +296,22 @@ const formatFileSize = (size: number) => {
   }
   return `${v.toFixed(2)} ${units[i]}`
 }
+
+const formattedResourceSize = computed(() => {
+  const size = info.value.size
+  if (!size) return ''
+  return Number.isFinite(Number(size)) ? formatFileSize(Number(size)) : size
+})
+
+const formattedResourceDate = computed(() => {
+  const value = info.value.added
+  if (!value || !/^\d+$/.test(value)) return value
+  const timestamp = Number(value)
+  const date = new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+})
+
+const fileBasename = (path: string) => path.split(/[\\/]/).pop() || path
 
 // 解析磁链获取文件列表并初始化勾选与重命名
 const fetchFiles = async () => {
@@ -488,7 +558,6 @@ const onConfirm = async () => {
       errMsg.value = '请至少勾选一个文件'
       return
     }
-    loading.value = true
     errMsg.value = null
     const targetPath = (customTargetPath.value || currentPaths.value.target || '').trim()
     const downloadPath = (customSourcePath.value || currentPaths.value.download || '').trim()
@@ -496,6 +565,7 @@ const onConfirm = async () => {
       errMsg.value = '请选择或填写归档路径（任务设置中的目标路径）'
       return
     }
+    loading.value = true
     try {
       const res = await assrtDownloadBatch({
         id,
@@ -561,285 +631,232 @@ const onCancel = () => {
 </script>
 
 <template>
-  <div class="px-2 md:px-0">
-    <div class="flex items-center justify-between mb-4">
-      <h1 class="text-lg font-semibold whitespace-nowrap">创建任务</h1>
-    </div>
-    <div class="space-y-2">
-      <div class="rounded-xl border border-border/50 bg-white dark:bg-card shadow-sm p-4 sm:p-6 space-y-6">
-        <div class="flex flex-col gap-3">
-           <div class="font-semibold text-xl break-words flex items-start gap-3 leading-tight text-foreground">
-              <div class="p-2 bg-primary/10 rounded-lg shrink-0">
-                <Magnet class="w-5 h-5 text-primary" />
-              </div>
-              <span class="mt-1">{{ info.name || '未命名资源' }}</span>
-           </div>
-           <div class="text-xs text-muted-foreground break-all pl-2 sm:pl-4">
-              <template v-if="isSubtitleMode">字幕 #{{ subtitleId }}</template>
-              <template v-else>{{ magnet || '无磁力链接' }}</template>
-           </div>
+  <div class="mx-auto max-w-6xl" :class="{ 'max-sm:pb-[calc(5rem+env(safe-area-inset-bottom))]': files.length > 0 }">
+    <div class="grid grid-cols-1 gap-4">
+      <section class="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="resource-title">
+        <div class="flex items-start gap-3">
+          <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+            <component :is="isSubtitleMode ? Captions : Magnet" class="size-5" aria-hidden="true" />
+          </span>
+          <div class="min-w-0 flex-1">
+            <p class="mb-1 text-sm font-medium text-muted-foreground">{{ isSubtitleMode ? 'ASSRT 字幕 #' + subtitleId : '磁链解析' }}</p>
+            <h1 id="resource-title" class="text-xl font-bold leading-snug [overflow-wrap:anywhere] sm:text-3xl">{{ info.name || '未命名资源' }}</h1>
+          </div>
+          <Button v-if="magnet" size="icon-sm" variant="outline" class="max-sm:size-11" aria-label="复制磁力链接" title="复制磁力链接" @click="copyMagnetLink">
+            <Copy aria-hidden="true" />
+          </Button>
         </div>
-
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6 pt-2 pl-2 sm:pl-4">
-          <!-- Size -->
-          <div class="flex flex-col gap-1.5" v-if="info.size">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <HardDrive class="w-3.5 h-3.5" /> 大小
-            </span>
-            <span class="font-mono text-sm font-medium">{{ info.size }}</span>
-          </div>
-
-          <!-- Num Files -->
-          <div class="flex flex-col gap-1.5" v-if="info.num_files">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Files class="w-3.5 h-3.5" /> 文件数
-            </span>
-            <span class="font-mono text-sm">{{ info.num_files }}</span>
-          </div>
-
-          <!-- Seeders -->
-          <div class="flex flex-col gap-1.5" v-if="info.seeders">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <ArrowUpCircle class="w-3.5 h-3.5" /> 做种
-            </span>
-            <span class="font-mono text-sm font-medium">{{ info.seeders }}</span>
-          </div>
-
-          <!-- Leechers -->
-          <div class="flex flex-col gap-1.5" v-if="info.leechers">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <ArrowDownCircle class="w-3.5 h-3.5" /> 下载
-            </span>
-            <span class="font-mono text-sm font-medium">{{ info.leechers }}</span>
-          </div>
-
-          <!-- User -->
-          <div class="flex flex-col gap-1.5" v-if="info.username">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <User class="w-3.5 h-3.5" /> 用户
-            </span>
-            <span class="font-mono text-sm truncate" :title="info.username">{{ info.username }}</span>
-          </div>
-
-          <!-- Time -->
-          <div class="flex flex-col gap-1.5" v-if="info.added">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Clock class="w-3.5 h-3.5" /> 时间
-            </span>
-            <span class="font-mono text-sm">{{ info.added }}</span>
-          </div>
-
-          <!-- Category -->
-          <div class="flex flex-col gap-1.5" v-if="info.category">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Tag class="w-3.5 h-3.5" /> 分类
-            </span>
-            <span class="font-mono text-sm">{{ info.category }}</span>
-          </div>
-
-          <!-- IMDb -->
-          <div class="flex flex-col gap-1.5" v-if="info.imdb">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Film class="w-3.5 h-3.5" /> IMDb
-            </span>
-            <span class="font-mono text-sm">{{ info.imdb }}</span>
-          </div>
+        <div v-if="formattedResourceSize || info.num_files || info.seeders || info.leechers || formattedResourceDate || info.username || info.category || info.imdb" class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg bg-muted/50 px-3 py-2.5 text-sm text-muted-foreground">
+          <ResourceMeta v-if="formattedResourceSize" :icon="HardDrive" label="大小" :value="formattedResourceSize" />
+          <ResourceMeta v-if="info.num_files" :icon="Files" label="文件数" :value="info.num_files + ' 个文件'" />
+          <ResourceMeta v-if="info.seeders" :icon="ArrowUpCircle" label="做种" :value="info.seeders" />
+          <ResourceMeta v-if="info.leechers" :icon="ArrowDownCircle" label="下载" :value="info.leechers" />
+          <ResourceMeta v-if="formattedResourceDate" :icon="Clock" label="发布时间" :value="formattedResourceDate" />
+          <ResourceMeta v-if="info.username" :icon="User" label="发布用户" :value="info.username" />
+          <ResourceMeta v-if="info.category" :icon="Tag" label="分类" :value="info.category" />
+          <ResourceMeta v-if="info.imdb" :icon="Film" label="IMDb" :value="info.imdb" />
         </div>
-      </div>
-
-      <div class="rounded-xl border border-border/50 bg-white dark:bg-card shadow-sm p-4 sm:p-6">
-        <div class="flex flex-col gap-4">
-           <div class="font-semibold text-xl break-words flex items-center gap-3 leading-tight text-foreground">
-              <div class="p-2 bg-primary/10 rounded-lg shrink-0">
-                <Settings class="w-5 h-5 text-primary" />
-              </div>
-              <span class="mt-0.5">任务设置</span>
-           </div>
-          
-          <div class="flex items-center gap-4 sm:gap-6 pl-2 sm:pl-4 flex-wrap">
-            <label class="text-sm font-medium text-muted-foreground shrink-0">类型</label>
-            <RadioGroup v-model="selectedType" class="flex items-center gap-4 sm:gap-6">
-              <div class="flex items-center space-x-2">
-                <RadioGroupItem id="type-movie" value="movie" />
-                <Label for="type-movie" class="cursor-pointer font-normal">电影</Label>
-              </div>
-              <div class="flex items-center space-x-2">
-                <RadioGroupItem id="type-tv" value="tv" />
-                <Label for="type-tv" class="cursor-pointer font-normal">剧集</Label>
-              </div>
-              <div class="flex items-center space-x-2">
-                <RadioGroupItem id="type-anime" value="anime" />
-                <Label for="type-anime" class="cursor-pointer font-normal">番剧</Label>
-              </div>
-              <div class="flex items-center space-x-2">
-                <RadioGroupItem id="type-default" value="default" />
-                <Label for="type-default" class="cursor-pointer font-normal">默认</Label>
-              </div>
-            </RadioGroup>
-            <div v-if="selectedType === 'movie'" class="flex items-center gap-2">
-              <label class="text-sm font-medium text-muted-foreground shrink-0">年份</label>
-              <Input v-model="editableYear" class="w-20 h-8 px-2 text-center text-sm" placeholder="2025" />
-            </div>
-          </div>
-          <div class="grid gap-4 pt-2 pl-2 sm:pl-4">
-             <div class="flex flex-col gap-2">
-               <span class="text-xs font-medium text-muted-foreground">下载路径</span>
-               <Input v-model="customSourcePath" :placeholder="`默认: ${currentPaths.download}`" class="h-9 text-xs bg-muted/20" />
-             </div>
-             <div class="flex flex-col gap-2">
-               <span class="text-xs font-medium text-muted-foreground">归档路径</span>
-               <Input v-model="customTargetPath" :placeholder="`默认: ${currentPaths.target}`" class="h-9 text-xs bg-muted/20" />
-             </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="rounded-xl border border-border/50 bg-white dark:bg-card shadow-sm p-4 sm:p-6 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-          <div class="flex items-center gap-3">
+        <details v-if="magnet" class="group">
+          <summary class="flex min-h-11 w-fit cursor-pointer list-none items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring sm:min-h-8 [&::-webkit-details-marker]:hidden">
+            <ChevronDown class="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+            磁力链接
+          </summary>
+          <p class="mt-2 break-all rounded-lg border border-border bg-background p-3 font-mono text-xs text-muted-foreground">{{ magnet }}</p>
+        </details>
+      </section>
+      <section class="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3 sm:p-6" aria-labelledby="task-files-title">
+        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <div class="flex min-w-0 items-center gap-2 sm:gap-3">
              <div class="p-2 bg-primary/10 rounded-lg shrink-0">
                <FolderOpen class="w-5 h-5 text-primary" />
              </div>
-             <div class="font-semibold text-xl text-foreground mt-0.5">
+             <h2 id="task-files-title" class="whitespace-nowrap text-base font-semibold text-foreground sm:text-lg">
                文件列表
-             </div>
-             <div class="text-xs text-muted-foreground ml-1">
-               共 {{ files.length }} 个文件
-             </div>
+             </h2>
           </div>
-          <div class="flex items-center gap-2 flex-wrap">
-            <div class="flex items-center bg-muted rounded-lg p-1">
-               <Button 
-                 size="sm" 
-                 variant="ghost" 
-                 class="h-6 w-7 px-0" 
-                 :class="{ 'bg-background shadow-sm': viewMode === 'list' }"
+          <Button type="button" class="max-sm:h-11" @click="smartRename">
+            <WandSparkles aria-hidden="true" />
+            智能重命名
+          </Button>
+          <div class="col-span-full flex flex-wrap items-center gap-2 border-t border-border pt-3 sm:col-auto sm:border-0 sm:pt-0" role="group" aria-label="文件操作">
+            <div class="flex items-center gap-1" role="group" aria-label="文件视图">
+               <Button
+                 size="icon"
+                 variant="outline"
+                 class="aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:size-11"
                  @click="viewMode = 'list'"
                  title="列表视图"
+                 aria-label="列表视图"
+                 :aria-pressed="viewMode === 'list'"
                >
-                 <List class="w-4 h-4" />
+                 <List aria-hidden="true" />
                </Button>
-               <Button 
-                 size="sm" 
-                 variant="ghost" 
-                 class="h-6 w-7 px-0" 
-                 :class="{ 'bg-background shadow-sm': viewMode === 'tree' }"
+               <Button
+                 size="icon"
+                 variant="outline"
+                 class="aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:size-11"
                  @click="viewMode = 'tree'"
                  title="树形视图"
+                 aria-label="树形视图"
+                 :aria-pressed="viewMode === 'tree'"
                >
-                 <FolderTree class="w-4 h-4" />
+                 <FolderTree aria-hidden="true" />
                </Button>
             </div>
 
-            <Button size="sm" variant="outline" class="h-8 text-xs px-3" @click="smartRename">
-              智能重命名
-            </Button>
             <Button
-              size="sm"
+              size="icon"
               variant="outline"
-              class="h-8 w-8 p-0 shrink-0"
+              class="max-sm:size-11"
               title="自定义重命名模板"
+              aria-label="自定义重命名模板"
               @click="openRenameTemplateDialog"
             >
-              <Pencil class="w-4 h-4" />
+              <Pencil aria-hidden="true" />
             </Button>
-            <Button 
+            <Button
               v-if="canUndo"
-              size="sm" 
-              variant="secondary" 
-              class="h-8 text-xs px-3" 
+              variant="secondary"
+              class="max-sm:h-11"
               @click="undo"
             >
+              <Undo2 aria-hidden="true" />
               撤销
             </Button>
           </div>
         </div>
+        <p v-if="hasSubtitlePackage" class="text-sm text-muted-foreground">
+          选择整包后会自动解压，仅导入字幕文件，并按包内季目录或文件名分季归档。
+        </p>
 
-        <div class="flex flex-wrap gap-2 mb-3" v-if="files.length > 0">
-          <Badge 
-            v-for="item in extensions" 
+        <details v-if="files.length > 0" class="group rounded-lg border border-border">
+          <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+            <Tag class="size-4 text-primary" aria-hidden="true" />
+            按格式和标签选择
+            <ChevronDown class="ms-auto size-4 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div class="flex flex-wrap items-center gap-2 border-t border-border p-3" role="group" aria-label="文件筛选">
+          <Button
+            v-for="item in extensions"
             :key="item.ext"
-            :variant="item.allChecked ? 'default' : 'outline'"
-            class="cursor-pointer hover:opacity-80 select-none"
-            :class="{ 'border-green-500 dark:border-green-400': item.allChecked }"
+            type="button"
+            variant="outline"
+            :aria-pressed="item.allChecked"
+            class="gap-1.5 px-2.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:h-11"
             @click="toggleExtension(item.ext)"
           >
             {{ item.ext }}
-            <span class="ml-1 text-[10px] opacity-70">{{ item.checked }}/{{ item.count }}</span>
-          </Badge>
-
-          <div v-if="extensions.length > 0 && detectedKeywords.length > 0" class="w-px h-4 bg-border mx-1 self-center"></div>
-
-          <Badge 
-            v-for="item in detectedKeywords" 
-            :key="item.keyword"
-            :variant="item.allChecked ? 'default' : (item.someChecked ? 'secondary' : 'outline')"
-            class="cursor-pointer hover:opacity-80 select-none transition-colors duration-200"
-            :class="{ 'border-green-500 dark:border-green-400': item.allChecked }"
-            @click="toggleKeyword(item.keyword)"
-          >
-            {{ item.keyword }}
-            <span class="ml-1 text-[10px] opacity-70">{{ item.checked }}/{{ item.count }}</span>
-            <span 
-              v-if="item.isCustom" 
-              @click.stop="removeCustomKeyword(item.keyword)" 
-              class="ml-1.5 opacity-50 hover:opacity-100 hover:bg-destructive/10 rounded-full w-4 h-4 inline-flex items-center justify-center text-xs"
+            <span class="text-xs tabular-nums">{{ item.checked }}/{{ item.count }}</span>
+          </Button>
+          <div v-for="item in detectedKeywords" :key="item.keyword" class="flex min-w-0 max-w-full items-center gap-1">
+            <Button
+              type="button"
+              :variant="item.someChecked && !item.allChecked ? 'secondary' : 'outline'"
+              :aria-pressed="item.allChecked ? true : item.someChecked ? 'mixed' : false"
+              class="min-w-0 shrink gap-1.5 border border-input px-2.5 aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:h-11"
+              @click="toggleKeyword(item.keyword)"
             >
-              ✕
-            </span>
-          </Badge>
+              <span class="truncate" :title="item.keyword">{{ item.keyword }}</span>
+              <span class="shrink-0 text-xs tabular-nums">{{ item.checked }}/{{ item.count }}</span>
+            </Button>
+            <Button
+              v-if="item.isCustom"
+              type="button"
+              size="icon"
+              variant="ghost"
+              :aria-label="`移除标签 ${item.keyword}`"
+              class="text-muted-foreground max-sm:size-11"
+              @click="removeCustomKeyword(item.keyword)"
+            >
+              <X aria-hidden="true" />
+            </Button>
+          </div>
 
-          <div class="flex items-center gap-1 ml-1 shrink-0">
+          <div class="flex items-center gap-1">
              <Input
                v-model="newKeyword"
                type="text"
-               class="h-7 w-20 sm:w-24 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+               class="w-28 px-2 max-sm:h-11"
+               aria-label="自定义标签"
                placeholder="自定义标签"
                @keydown.enter="addCustomKeyword"
              />
              <Button
-               size="sm"
-               variant="ghost"
-               class="h-7 w-7 p-0"
+               type="button"
+               size="icon"
+               variant="outline"
+               class="max-sm:size-11"
+               aria-label="添加自定义标签"
                @click="addCustomKeyword"
                :disabled="!newKeyword.trim()"
              >
-               <span class="text-lg leading-none mb-0.5">+</span>
+               <Plus aria-hidden="true" />
              </Button>
           </div>
-        </div>
+          </div>
+        </details>
 
         <div class="mb-4">
           <AppLoadingOverlay v-if="loading" />
           <template v-else-if="files.length > 0">
-            <div v-if="viewMode === 'list'" class="rounded-md border border-border max-h-[420px] overflow-auto">
+            <div v-if="viewMode === 'list'" class="rounded-lg border border-border sm:max-h-[420px] sm:overflow-auto">
               <ul class="divide-y divide-border">
                 <li
                   v-for="(file, index) in files"
                   :key="file.path"
-                  class="p-3 text-xs flex items-start gap-3"
+                  class="flex min-h-14 items-center gap-1 px-1.5 py-1 hover:bg-muted/35 sm:gap-3 sm:px-3 sm:py-2.5"
+                  :class="{ 'bg-primary/5': file.checked }"
                 >
-                  <div class="shrink-0 mt-2">
+                  <div class="grid size-11 shrink-0 place-items-center sm:size-auto">
                     <Checkbox
                       v-model="file.checked"
-                      :id="`file-${index}`"
+                      class="relative max-sm:after:absolute max-sm:after:-inset-3.5"
+                      :aria-label="`选择 ${fileBasename(file.name || file.path)}`"
                     />
                   </div>
-                  <div class="flex-1 min-w-0 space-y-1">
+                  <FileTypeIcon :filename="file.name || file.path || ''" />
+                  <div class="min-w-0 flex-1">
                     <Input
+                      v-if="editingFileIndex === index"
+                      :id="`file-name-${index}`"
                       v-model="file.newName"
-                      type="text"
-                      class="block w-full h-8 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
+                      class="max-sm:h-11"
+                      aria-label="编辑归档文件名或路径"
+                      @keydown.enter.prevent="finishFilenameEdit(index)"
+                      @keydown.esc.prevent="finishFilenameEdit(index, true)"
                     />
-                    <div class="flex items-center justify-between gap-2">
-                      <div class="text-muted-foreground truncate min-w-0">
-                        {{ file.path }}
-                      </div>
-                      <div class="shrink-0 text-muted-foreground text-right font-mono tabular-nums">
-                        {{ formatFileSize(file.size) }}
-                      </div>
-                    </div>
+                    <p v-else class="line-clamp-2 break-all text-sm font-medium text-balance sm:truncate" :title="file.newName || file.path">
+                      {{ fileBasename(file.newName || file.name || file.path) }}
+                    </p>
+                    <p v-if="editingFileIndex === index && file.path" class="mt-1 break-all text-xs text-muted-foreground">
+                      原路径 {{ file.path }}
+                    </p>
+                    <p v-if="editingFileIndex !== index" class="mt-0.5 text-xs tabular-nums text-muted-foreground sm:hidden">{{ formatFileSize(file.size) }}</p>
                   </div>
+                  <span v-if="editingFileIndex !== index" class="hidden shrink-0 text-sm tabular-nums text-muted-foreground sm:inline">{{ formatFileSize(file.size) }}</span>
+                  <Button
+                    v-if="editingFileIndex === index"
+                    size="icon"
+                    variant="ghost"
+                    class="max-sm:size-11"
+                    aria-label="完成编辑"
+                    title="完成编辑"
+                    @click="finishFilenameEdit(index)"
+                  >
+                    <Check aria-hidden="true" />
+                  </Button>
+                  <Button
+                    v-else
+                    :id="`edit-file-name-${index}`"
+                    size="icon"
+                    variant="ghost"
+                    class="max-sm:size-11"
+                    aria-label="编辑文件名"
+                    title="编辑文件名"
+                    @click="editFilename(index)"
+                  >
+                    <Pencil aria-hidden="true" />
+                  </Button>
                 </li>
               </ul>
             </div>
@@ -852,12 +869,48 @@ const onCancel = () => {
           />
         </div>
 
-        <div class="flex justify-center gap-4 pt-2" v-if="!loading && files.length > 0">
-          <Button variant="outline" size="sm" @click="onCancel">
-            取消
-          </Button>
-          <Button size="sm" @click="onConfirm">
-            确认
+      </section>
+      <section class="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="task-options-title">
+        <header class="mb-4 flex items-center gap-3">
+          <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+            <Settings class="size-5" aria-hidden="true" />
+          </span>
+          <h2 id="task-options-title" class="text-lg font-semibold">任务设置</h2>
+        </header>
+
+        <div
+          class="grid grid-cols-2 gap-3 [&>div]:grid-rows-[1.25rem_2.75rem] [&>div>:first-child]:self-center sm:gap-4"
+          :class="selectedType === 'movie'
+            ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,.7fr)_minmax(0,2fr)_minmax(0,2fr)]'
+            : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,2fr)]'"
+        >
+          <div class="grid min-w-0 gap-2 [&>button]:w-full" :class="{ 'col-span-2 lg:col-span-1': selectedType !== 'movie' }">
+            <span class="flex items-center gap-2 text-sm font-medium"><Tag class="size-4 text-muted-foreground" aria-hidden="true" />任务类型</span>
+            <AppSelect v-model="selectedType" label="任务类型" :options="taskTypes" />
+          </div>
+          <div v-if="selectedType === 'movie'" class="grid min-w-0 gap-2">
+            <Label for="task-year" class="gap-2"><CalendarDays class="size-4 text-muted-foreground" aria-hidden="true" />年份</Label>
+            <Input id="task-year" v-model="editableYear" inputmode="numeric" class="h-11" placeholder="年份" />
+          </div>
+          <div class="col-span-2 grid min-w-0 gap-2 sm:col-span-1">
+            <Label for="task-source-path" class="gap-2"><FolderDown class="size-4 text-muted-foreground" aria-hidden="true" />下载路径</Label>
+            <Input id="task-source-path" v-model="customSourcePath" class="h-11" :placeholder="currentPaths.download || '默认路径'" />
+          </div>
+          <div class="col-span-2 grid min-w-0 gap-2 sm:col-span-1">
+            <Label for="task-target-path" class="gap-2"><FolderInput class="size-4 text-muted-foreground" aria-hidden="true" />归档路径</Label>
+            <Input id="task-target-path" v-model="customTargetPath" class="h-11" :placeholder="currentPaths.target || '默认路径'" />
+          </div>
+        </div>
+      </section>
+
+      <div v-if="files.length > 0" class="fixed inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-border bg-card p-2 pb-[max(.5rem,env(safe-area-inset-bottom))] sm:sticky sm:p-3 lg:rounded-lg">
+        <p v-if="errMsg" class="w-full px-1 text-sm text-destructive" role="alert">{{ errMsg }}</p>
+        <span class="ms-1 text-sm tabular-nums text-muted-foreground" aria-live="polite">已选 {{ selectedFileCount }} / {{ files.length }}</span>
+        <div class="flex items-center gap-2">
+          <Button variant="outline" class="h-11" @click="onCancel">取消</Button>
+          <Button class="h-11" :disabled="loading || selectedFileCount === 0" @click="onConfirm">
+            <DownloadCloud aria-hidden="true" />
+            {{ loading ? '处理中…' : '创建任务' }}
           </Button>
         </div>
       </div>

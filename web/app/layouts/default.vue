@@ -4,12 +4,14 @@ import { LogOut, Settings } from 'lucide-vue-next'
 import NotificationBell from '@/components/NotificationBell.vue'
 
 const { logout } = useAuth()
+const route = useRoute()
+const isHome = computed(() => route.path === '/')
 const { showZongzibayChan, init: initChan } = useZongzibayChan()
 onMounted(() => { initChan() })
 </script>
 
 <template>
-  <div class="relative flex flex-col min-h-screen bg-background text-foreground bg-grid">
+  <div class="relative flex flex-col min-h-screen bg-background text-foreground" :class="{ 'bg-grid': !isHome }">
     <header class="fixed top-0 left-0 right-0 z-50 w-full border-b border-border/40 bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/60">
       <div class="max-w-7xl mx-auto flex h-16 items-center px-4 sm:px-6 lg:px-8">
         <NuxtLink
@@ -33,7 +35,7 @@ onMounted(() => { initChan() })
           <Button variant="ghost" size="icon" as-child>
             <NuxtLink to="/settings">
               <Settings class="h-5 w-5" />
-              <span class="sr-only">Settings</span>
+              <span class="sr-only">设置</span>
             </NuxtLink>
           </Button>
         </div>
@@ -47,7 +49,7 @@ onMounted(() => { initChan() })
 
     <!-- 右下角角色图片 -->
     <img
-      v-if="showZongzibayChan"
+      v-if="showZongzibayChan && !isHome"
       src="~/assets/img/zongzibay-chan-01.png"
       alt="zongzibay-chan"
       class="character-img"

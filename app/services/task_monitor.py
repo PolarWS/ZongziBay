@@ -8,6 +8,8 @@ from typing import List
 
 from app.core import db
 from app.core.config import config
+from app.core.logging_config import exception_summary
+from app.schemas.base import BusinessException
 from app.schemas.notification import NotificationType
 from app.services.magnet_service import magnet_service, normalize_info_hash
 
@@ -22,6 +24,7 @@ class TaskMonitor:
         self.running = False
         self.thread = None
         self._stop_event = threading.Event()
+        self._missing_downloader_warned = False
         # 分享率达标但未确认移动时，只警告一次，后续轮询静默跳过
         self._seeding_skip_warned: set = set()
         # 记录已由本程序复制完成归档的任务 id，用于做种完成时的删除策略
@@ -30,13 +33,13 @@ class TaskMonitor:
     def start(self):
         """启动监控线程（无 qB 时也启动，以便处理字幕等非 qB 任务）"""
         if not self.running:
-            if not self._check_connection():
-                logger.warning("无法连接到 qBittorrent，种子任务将暂不处理；字幕等 HTTP 下载任务仍会照常处理。")
+            self._missing_downloader_warned = False
+            self._check_connection()
             self.running = True
             self._stop_event.clear()
             self.thread = threading.Thread(target=self._run_loop, daemon=True)
             self.thread.start()
-            logger.info("任务监控服务已启动")
+            logger.info("任务监控已启动 interval_seconds=%s", self.interval)
 
     def stop(self):
         """停止监控线程"""
@@ -44,18 +47,29 @@ class TaskMonitor:
         self._stop_event.set()
         if self.thread:
             self.thread.join(timeout=2)
-            logger.info("任务监控服务已停止")
+            if self.thread.is_alive():
+                logger.warning("任务监控线程仍在执行，已请求停止")
+            else:
+                logger.info("任务监控已停止")
 
     def _check_connection(self) -> bool:
-        """检查 qBittorrent 连接"""
+        """检查当前下载器的连接并记录结果。"""
+        backend = "unknown"
         try:
             client = magnet_service._get_client()
             if client is None:
+                logger.warning("下载器客户端未初始化，任务监控仅能处理字幕等本地任务")
+                self._missing_downloader_warned = True
                 return False
-            client.get_version()
+            backend = client.capabilities.name
+            version = client.get_version()
+            if not version or version == "unknown":
+                logger.warning("任务监控启动时未取得下载器版本 backend=%s", backend)
+                return False
+            logger.info("任务监控已连接下载器 backend=%s version=%r", backend, version)
             return True
         except Exception as e:
-            logger.error(f"qBittorrent 连接检查失败: {e}")
+            logger.warning("任务监控启动时连接下载器失败 backend=%s error=%s", backend, exception_summary(e))
             return False
 
     def _run_loop(self):
@@ -63,8 +77,8 @@ class TaskMonitor:
         while self.running and not self._stop_event.is_set():
             try:
                 self._check_tasks()
-            except Exception as e:
-                logger.error(f"任务监控循环出错: {e}")
+            except Exception:
+                logger.exception("任务监控轮询失败，稍后重试")
             if self._stop_event.wait(self.interval):  # 可被 stop 立即唤醒
                 break
 
@@ -75,6 +89,8 @@ class TaskMonitor:
             return
 
         client = magnet_service._get_client()
+        if client:
+            self._missing_downloader_warned = False
         processed_hashes = set() # 记录本轮已处理的 Hash
         processed_target_dirs = set() # 记录本轮已占用的目标目录，防止不同任务往同一个地方移动/重命名
 
@@ -83,18 +99,19 @@ class TaskMonitor:
                 torrent_hash = self._extract_torrent_hash(task['taskName'], task.get('sourceUrl', ''))
                 if not torrent_hash:
                     # 字幕任务：HTTP 下载后由本程序加入队列，此处只做移动/重命名
-                    if (task.get('sourceUrl') or '').startswith('subtitle:') and task.get('taskStatus') == 'moving':
-                        try:
-                            self._handle_subtitle_task(task)
-                        except Exception as e:
-                            logger.error(f"字幕任务 {task['id']} 处理失败: {e}")
-                            db.insert_notification(
-                                title="字幕任务处理失败",
-                                content=f"任务 {task['taskName']} 移动/重命名失败: {e}",
-                                type=NotificationType.ERROR.value,
-                            )
+                    if (task.get('sourceUrl') or '').startswith('subtitle:'):
+                        if task.get('taskStatus') == 'moving':
+                            try:
+                                self._handle_subtitle_task(task)
+                            except Exception as e:
+                                logger.exception("字幕任务归档失败 task_id=%s", task['id'])
+                                db.insert_notification(
+                                    title="字幕任务处理失败",
+                                    content=f"任务 {task['taskName']} 移动/重命名失败: {e}",
+                                    type=NotificationType.ERROR.value,
+                                )
                     else:
-                        logger.warning(f"无法获取任务 {task['id']} 的 Hash，跳过检查。Name={task['taskName']}")
+                        logger.debug("任务缺少种子哈希，跳过轮询 task_id=%s", task['id'])
                     continue
                 # qBittorrent API 只认 40 位 hex，若仍是 32 位 Base32 则再规范化一次（兼容旧数据或未规范化的来源）
                 if len(torrent_hash) == 32:
@@ -106,7 +123,9 @@ class TaskMonitor:
                 processed_hashes.add(torrent_hash)
 
                 if not client:
-                    logger.warning("无法连接 qBittorrent，跳过种子任务检查")
+                    if not self._missing_downloader_warned:
+                        logger.warning("下载器客户端不可用，跳过种子任务检查")
+                        self._missing_downloader_warned = True
                     continue
                 torrent_info = client.get_torrent_info(torrent_hash)
                 if not torrent_info:
@@ -114,8 +133,8 @@ class TaskMonitor:
                         continue
                     # 如果任务在 DB 中是 seeding 状态但 qB 没了，视为 completed
                     if task['taskStatus'] == 'seeding':
-                        logger.info(f"任务 {task['id']} 在 qB 中不存在，标记为 completed")
                         db.update_task_status(task['id'], 'completed')
+                        logger.info("做种任务已结束 task_id=%s status=completed", task['id'])
                         continue
                     
                     # 正在下载/移动的任务在 qB 中消失，尝试重新推送
@@ -139,7 +158,7 @@ class TaskMonitor:
                             except (ValueError, TypeError):
                                 pass
 
-                        logger.info(f"任务 {task['id']} ({task['taskStatus']}) 在 qBittorrent 中未找到，尝试推送...")
+                        logger.debug("准备提交下载任务 task_id=%s status=%s", task['id'], task['taskStatus'])
                         try:
                             from app.services.task_service import task_service
                             file_tasks = db.get_file_tasks(task['id'])
@@ -158,14 +177,15 @@ class TaskMonitor:
                                 )
                                 continue
                         except Exception as e:
-                            logger.error(f"推送任务 {task['id']} 失败: {e}")
+                            if not isinstance(e, BusinessException):
+                                logger.exception("提交下载任务时发生意外错误 task_id=%s", task['id'])
                             if task['taskStatus'] == 'fetching_metadata':
                                 # 推送失败暂不标记为 completed/cancelled，等待下次重试（超时机制兜底）
                                 continue
 
                     # 无法重推或重推失败，标记为已取消
-                    logger.info(f"任务 {task['id']} 在 qBittorrent 中未找到，且无法恢复，标记为已取消")
                     db.update_task_status(task['id'], 'cancelled')
+                    logger.warning("下载器未返回任务且未能恢复 task_id=%s status=cancelled", task['id'])
                     db.insert_notification(
                         title="任务已同步取消",
                         content=f"任务 {task['taskName']} 在 qBittorrent 中已不存在且无法恢复，已标记为已取消",
@@ -200,13 +220,14 @@ class TaskMonitor:
                         target_dir = self._get_task_qb_target_path(task, file_tasks)
                         if target_dir:
                             if target_dir in processed_target_dirs:
-                                logger.warning(f"目标目录冲突: {target_dir} 已在本轮循环中被处理，跳过任务 {task['id']} (待下一轮重试)")
+                                logger.debug("目标目录本轮已处理，下轮重试 task_id=%s target=%r", task['id'], target_dir)
                                 continue
                             processed_target_dirs.add(target_dir)
                     except Exception as e:
                         logger.warning(f"检查目标目录冲突失败: {e}")
 
-                    logger.info(f"任务 {task['id']} 已完成 (状态: {new_status})，开始执行后续处理: {torrent_info.get('name')}")
+                    if current_status != "moving":
+                        logger.info("任务下载完成，开始归档 task_id=%s", task['id'])
                     db.insert_notification(title="任务下载完成", content=f"任务 {task['taskName']} 下载完成，开始后续处理", type=NotificationType.SUCCESS.value)
                     try:
                         db.update_task_status(task['id'], "moving", progress)
@@ -220,6 +241,7 @@ class TaskMonitor:
                         if final_status == "moving":
                             db.insert_notification(title="任务待重试", content=f"任务 {task['taskName']} 移动/复制未完成，将稍后自动重试", type=NotificationType.WARNING.value)
                         else:
+                            logger.info("任务归档完成 task_id=%s status=%s", task['id'], final_status)
                             db.insert_notification(title="任务处理完成", content=f"任务 {task['taskName']} 后续处理完成", type=NotificationType.SUCCESS.value)
                         
                         # 如果进入 seeding 状态，立即检查一次
@@ -227,7 +249,7 @@ class TaskMonitor:
                             self._check_seeding_task(client, task['id'], torrent_hash, torrent_info)
                             
                     except Exception as e:
-                        logger.error(f"任务 {task['id']} 后续处理失败: {e}")
+                        logger.exception("任务归档失败，将重试 task_id=%s", task['id'])
                         db.insert_notification(title="任务处理失败", content=f"任务 {task['taskName']} 后续处理失败: {e}", type=NotificationType.ERROR.value)
                         db.update_task_status(task['id'], current_status, progress)  # 保留原状态便于重试
                 
@@ -238,8 +260,11 @@ class TaskMonitor:
                     
                 else:
                     db.update_task_status(task['id'], new_status, progress)
-            except Exception as e:
-                logger.error(f"检查任务 {task.get('id')} 失败: {e}")
+                    if new_status != current_status:
+                        logger.info("下载任务状态已更新 task_id=%s previous=%s status=%s progress=%.1f%%",
+                                    task['id'], current_status, new_status, progress)
+            except Exception:
+                logger.exception("检查任务失败 task_id=%s", task.get('id'))
 
     def _handle_subtitle_task(self, task: dict) -> None:
         """字幕任务：将已下载到 sourcePath 的文件复制到 targetPath 并重命名。"""
@@ -256,7 +281,7 @@ class TaskMonitor:
             base_dir = task_target or default_target
         base_dir = base_dir.replace("\\", "/")
         source_base = (task.get("sourcePath") or "").replace("\\", "/").strip()
-        logger.info("字幕任务 targetPath=%s -> base_dir=%s (将解析为本地路径)", task_target or "(空)", base_dir)
+        logger.debug("准备归档字幕任务 task_id=%s target=%r", task['id'], base_dir)
         if not source_base or not os.path.exists(source_base):
             logger.error(f"字幕任务 {task['id']} 源目录不存在: {source_base}")
             db.update_task_status(task["id"], "error")
@@ -307,21 +332,21 @@ class TaskMonitor:
             try:
                 os.makedirs(dest_dir, exist_ok=True)
                 if os.path.exists(dest_full):
-                    logger.warning(f"字幕任务 {task['id']} 目标已存在，跳过: {dest_full}")
+                    logger.debug("字幕目标文件已存在 task_id=%s path=%r", task['id'], dest_full)
                     db.update_file_task_status(ft["id"], "completed")
                     try:
                         os.remove(src_full)
-                        logger.info(f"字幕源文件已清理: {src_full}")
+                        logger.debug("字幕源文件已清理 path=%r", src_full)
                     except OSError as e:
                         logger.warning(f"字幕源文件清理失败 {src_full}: {e}")
                     ok_count += 1
                     continue
                 shutil.copy2(src_full, dest_full)
                 db.update_file_task_status(ft["id"], "completed")
-                logger.info(f"字幕已移动: {src_full} -> {dest_full}")
+                logger.debug("字幕文件已归档 source=%r target=%r", src_full, dest_full)
                 try:
                     os.remove(src_full)
-                    logger.info(f"字幕源文件已清理: {src_full}")
+                    logger.debug("字幕源文件已清理 path=%r", src_full)
                 except OSError as e:
                     logger.warning(f"字幕源文件清理失败 {src_full}: {e}")
                 ok_count += 1
@@ -337,6 +362,7 @@ class TaskMonitor:
         task_label = task.get("taskName", "") or f"#{task['id']}"
         if ok_count == 0:
             db.update_task_status(task["id"], "error")
+            logger.error("字幕任务归档失败 task_id=%s failed=%s", task['id'], fail_count)
             db.insert_notification(
                 title="字幕任务失败",
                 content=f"字幕「{task_label}」全部文件处理失败",
@@ -344,6 +370,7 @@ class TaskMonitor:
             )
         elif fail_count:
             db.update_task_status(task["id"], "completed")
+            logger.warning("字幕任务部分归档 task_id=%s completed=%s failed=%s", task['id'], ok_count, fail_count)
             db.insert_notification(
                 title="字幕任务部分完成",
                 content=f"字幕「{task_label}」成功 {ok_count} 个、失败 {fail_count} 个",
@@ -351,6 +378,7 @@ class TaskMonitor:
             )
         else:
             db.update_task_status(task["id"], "completed")
+            logger.info("字幕任务归档完成 task_id=%s files=%s", task['id'], ok_count)
             db.insert_notification(
                 title="字幕任务完成",
                 content=f"字幕「{task_label}」已移动至目标路径",
@@ -704,7 +732,7 @@ class TaskMonitor:
                     os.makedirs(dest_dir, exist_ok=True)
                     shutil.copy2(src_full, dest_path)
                     copied_count += 1
-                    logger.info(f"已复制: {src_rel} -> {dest_path}")
+                    logger.debug("文件已复制 task_id=%s source=%r target=%r", task['id'], src_rel, dest_path)
                 if copied_count > 0:
                     copy_dest_msg = f"任务 {task['id']} 已按重命名复制到: {last_dest_dir}" if last_dest_dir else f"任务 {task['id']} 已按重命名复制到目标目录"
                     db.insert_notification(title="复制完成", content=copy_dest_msg, type=NotificationType.SUCCESS.value)
@@ -933,16 +961,16 @@ class TaskMonitor:
                     db.update_file_task_status(ft['id'], 'completed')
                     continue
             
-            logger.info(f"正在重命名文件: {real_old_path} -> {new_path}")
+            logger.debug("正在重命名文件 task_id=%s source=%r target=%r", task_id, real_old_path, new_path)
             try:
                 if client.rename_file(torrent_hash, real_old_path, new_path):
                     db.update_file_task_status(ft['id'], 'completed')
-                    logger.info(f"重命名成功: {real_old_path} -> {new_path}")
+                    logger.debug("重命名成功 task_id=%s target=%r", task_id, new_path)
                     db.insert_notification(title="重命名成功", content=f"{real_old_path} -> {new_path}", type=NotificationType.SUCCESS.value)
                 else:
                     if client.rename_folder(torrent_hash, real_old_path, new_path):
                         db.update_file_task_status(ft['id'], 'completed')
-                        logger.info(f"文件夹重命名成功: {real_old_path} -> {new_path}")
+                        logger.debug("文件夹重命名成功 task_id=%s target=%r", task_id, new_path)
                         db.insert_notification(title="文件夹重命名成功", content=f"{real_old_path} -> {new_path}", type=NotificationType.SUCCESS.value)
                     else:
                         logger.error(f"重命名失败: {real_old_path} -> {new_path}")

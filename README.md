@@ -1,129 +1,92 @@
 <p align="center">
-  <img src="docs/image/zongzibay_logo.svg" alt="ZongziBay" width="96" height="91">
+  <img src="docs/image/zongzibay_logo.svg" alt="ZongziBay" width="64">
 </p>
 
-<h1 align="center">ZongziBay（粽子湾）</h1>
+<h1 align="center">ZongziBay 粽子湾</h1>
 
 <p align="center">
-  <img src="/docs/image/ZongziBay_home.png" alt="Web 设置页示意">
-</p>
-
-<p align="center">
-  自托管的媒体下载与管理工具<br>
-  搜索种子、qBittorrent 下载、TMDB 元数据、字幕与智能重命名，一个 Web 界面搞定。
+  在 NAS 上搜索片源、管理下载，把文件整理到自己的媒体目录。
 </p>
 
 <p align="center">
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
-  </a>
-  <a href="https://hub.docker.com/r/polarws/zongzibay">
-    <img src="https://img.shields.io/docker/pulls/polarws/zongzibay.svg" alt="Docker Pulls">
-  </a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/Nuxt-3-00DC82.svg?logo=nuxtdotjs&logoColor=white" alt="Nuxt 3">
-  <img src="https://img.shields.io/badge/qBittorrent-API%20Integration-2E9FFF.svg?logo=qbittorrent&logoColor=white" alt="qBittorrent Integration">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64d86d?style=flat-square&amp;labelColor=24292f" alt="MIT 许可证"></a>
+  <a href="https://hub.docker.com/r/polarws/zongzibay"><img src="https://img.shields.io/docker/pulls/polarws/zongzibay?style=flat-square&amp;logo=docker&amp;logoColor=white&amp;label=Docker%20Hub&amp;labelColor=24292f&amp;color=64d86d" alt="Docker Hub 拉取量"></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-64d86d?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=24292f" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/Nuxt-4-64d86d?style=flat-square&amp;logo=nuxt&amp;logoColor=white&amp;labelColor=24292f" alt="Nuxt 4">
 </p>
 
-## 功能
+<p align="center">
+  <a href="#docker-部署">Docker 部署</a> ·
+  <a href="docs/usage_guide.md">使用教程</a> ·
+  <a href="https://blog.polarws.moe/articlePage/21">飞牛 OS 图文部署</a> ·
+  <a href="https://github.com/PolarWS/ZongziBay/releases">版本发布</a>
+</p>
 
-| 功能 | 说明 |
-|------|------|
-| **资源搜索** | 海盗湾、动漫花园等 API 搜索种子，支持电影 / 剧集 / 动漫 |
-| **下载管理** | 对接 qBittorrent：添加任务、监控进度、做种到指定分享率后自动删除 |
-| **文件整理** | 下载完成后按类型归档，支持复制或 qB 移动、智能重命名 |
-| **字幕** | Assrt 字幕搜索与下载，字幕任务队列与自动移动重命名 |
-| **媒体信息** | TMDB 海报、简介等元数据展示 |
-| **番剧推荐** | Bangumi (bgm.tv) 每日放送「本周新番」周历 |
-| **Web 界面** | Nuxt 3 现代 UI，深色模式，设置页可在线编辑配置 |
+粽子湾连接你已经在用的下载器。以一季剧集为例，你可以在网页里找到片源或粘贴磁链，打开文件列表，按集勾选正片和字幕，预览整理后的名称，再把任务交给下载器。下载结束后，粽子湾把文件归档到配置好的目录，首页会显示哪些任务完成、哪些文件整理失败。
 
-## 技术栈
+[![粽子湾首页，包含资源搜索、推荐入口和任务列表](docs/image/ZongziBay_home.png)](docs/image/ZongziBay_home.png)
 
-- **后端**: Python / FastAPI / SQLite  
-- **前端**: Nuxt 3 / Vue 3 / Tailwind / shadcn-nuxt  
-- **下载**: qBittorrent Web API  
+[手机首页](docs/image/home_mobile.png) · [资源搜索详情](docs/image/resource_detail.png) · [磁链解析与任务设置](docs/image/magnet_files.png) · [下载器设置](docs/image/settings_downloader.png)
 
----
+截图使用示例数据。
 
-## 使用与安装文档
+## 从搜片到归档
 
-#### 推荐阅读：《[ZongziBay 项目使用教程](/docs/usage_guide.md)》
-#### 飞牛OS图片安装指南：《[飞牛OS (FNOS) 部署 ZongziBay 全攻略](https://blog.polarws.moe/articlePage/21)》
+1. **找资源。** 在首页查电影或剧集，查看 TMDB 海报与简介，再去海盗湾或动漫花园找片源。番剧推荐可以按 Bangumi 的放送日历浏览。手里已有磁链时，可以直接解析。
+2. **选文件、定名字。** 列表里可以按格式和标签筛选，树形视图里也可以一次勾选整个文件夹。「智能重命名」会在提交前生成归档名称，支持按电影、剧集、番剧分别设置模板。
+3. **下载并归档。** 任务交给 qBittorrent、Transmission 或 Aria2。电影、剧集和番剧可以各用一套下载和归档目录。需要字幕时，可通过 Assrt 搜索、下载并归档。
 
-上述文档会从「准备工作 → Docker 部署 → Web 设置页配置」一步步带你跑通。
+如果将归档目录设为 `/media/剧集`，默认模板会将第 1 季第 3 集整理到下面的路径。
 
----
-
-## 项目结构
-
-```
-├── app/                 # FastAPI 后端
-│   ├── api/v1/          # API 路由
-│   ├── core/            # 配置、数据库、qB 客户端、鉴权、限流
-│   ├── resources/       # 内置资源（默认配置）
-│   ├── schemas/         # 请求/响应 Pydantic 模型
-│   └── services/        # 任务、监控、磁力、字幕、TMDB、Bangumi 等业务逻辑
-├── web/                 # Nuxt 3 前端
-│   ├── app/
-│   │   ├── components/  # Vue 组件
-│   │   ├── composables/ # 组合式函数（useAuth 等）
-│   │   ├── lib/         # 工具库（重命名等）
-│   │   ├── pages/       # 页面路由
-│   │   └── utils/       # 工具函数（重命名、加密等）
-│   ├── vitest.config.ts # 前端测试配置
-│   └── package.json
-├── tests/               # 后端 pytest 测试（372 用例）
-├── .github/workflows/   # CI/CD（前后端自动化测试 + release 发版发布）
-└── requirements.txt
+```text
+/media/剧集/城市夜航/Season 1/城市夜航 S01E03.mkv
 ```
 
----
+## Docker 部署
 
-## 测试
-
-后端（pytest）
+准备好 Docker，以及一个粽子湾可以访问的下载器 Web API 或 RPC 地址。镜像提供 `amd64` 和 `arm64` 版本。[Docker Hub](https://hub.docker.com/r/polarws/zongzibay)
 
 ```bash
-python -m pytest tests/ -v
+docker run -d \
+  --name zongzibay \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  -v /srv/zongzibay/config:/app/config \
+  -v /srv/media:/media \
+  -v /srv/downloads:/downloads \
+  polarws/zongzibay:latest
 ```
 
-前端（vitest）
+将 `-v` 左侧换成 NAS 上的实际目录。`/app/config` 保存配置和 SQLite 数据库。若下载器与粽子湾都在容器中，建议让两边通过同一个容器内路径访问下载目录，例如都挂到 `/downloads`，并给粽子湾的 `/media` 挂载归档目录。
+
+启动后打开 `http://服务器地址:8000`。在初始化向导里创建管理员，选择下载器，填好下载与归档目录，再运行连接测试。qBittorrent 和 Transmission 支持通过下载器移动归档，Aria2 使用复制归档。[安装与首次配置](docs/usage_guide.md)
+
+## API 与 MCP
+
+在「设置 → MCP」创建令牌后，可以复制连接配置到 MCP 客户端。连接地址是 `http://服务器地址:8000/mcp/sse`，支持资源搜索、磁链解析和任务查询等工具。[MCP 工具定义](app/mcp/server.py)
+
+## 文档
+
+- [获取 TMDB 和 Assrt 密钥](docs/api_keys_guide.md)
+- [镜像构建与发版](docs/release.md)
+
+## 开发与测试
+
+后端在 `app/`，使用 FastAPI 和 SQLite。Nuxt 4 前端在 `web/`，开发时将 `/api` 代理到本地的 8000 端口。
 
 ```bash
-cd web && npm run test
+python -m pip install -r requirements.txt
+python -m pytest tests/ -q
+npm --prefix web ci
+npm --prefix web test
 ```
 
-测试使用 mock 隔离外部依赖，不依赖真实网络或 qBittorrent 实例。更多说明见 《[测试说明](/docs/readme_test.md)》
+默认测试使用模拟服务，真实下载器和数据源联调方式见[测试说明](docs/readme_test.md)。
 
----
+## 致谢
 
-## 发版
-
-推送 `release` 分支即自动发版：跑前后端测试 → 构建 `linux/amd64` + `linux/arm64` 镜像
-→ 推送 Docker Hub → 自动打 tag → 创建 GitHub Release。
-
-```powershell
-.\script\release.ps1 1.0.0-rc.11   # 改版本号、提交并推 release 分支
-```
-
-首次配置（Docker Hub Token 等）与完整流程见 《[发版说明](/docs/release.md)》
-
----
-
-## 数据来源和友链
-
-本项目的搜索与字幕能力依赖以下第三方服务以及社区支持，感谢其开放接口与社区贡献：
-
-| 用途 | 名称 | 链接 |
-|------|------|------|
-| 动漫资源搜索 | 动漫花园 (Anime Garden) | [GitHub](https://github.com/animegarden) · [镜像站](https://animes.garden/) |
-| 电影/剧集种子搜索 | 海盗湾 (The Pirate Bay) | [thepiratebay.org](https://thepiratebay.org/) |
-| 字幕搜索与下载 | 射手网(伪) (Assrt) | [assrt.net](https://assrt.net/) |
-| 番剧周历（每日放送） | Bangumi (番组计划) | [bgm.tv](https://bgm.tv/) · [API](https://github.com/bangumi/api) |
-| 社区支持 | LinuxDo | [linux.do](https://linux.do/) |
-
----
+[TMDB](https://www.themoviedb.org/) · [Bangumi](https://bgm.tv/) · [海盗湾](https://thepiratebay.org/) · [动漫花园](https://animes.garden/) · [Anime Garden GitHub](https://github.com/animegarden) · [Assrt](https://assrt.net/) · [LinuxDo](https://linux.do/)
 
 ## 许可证
 
-[MIT License](LICENSE) · Copyright (c) 2026 PolarWS
+[MIT](LICENSE) · Copyright (c) 2026 PolarWS

@@ -30,6 +30,7 @@ import requests
 
 from app.core.downloader.base import BaseDownloader, DownloaderCapabilities, TorrentFile
 from app.schemas.base import BusinessException, ErrorCode
+from app.core.logging_config import exception_summary
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ class Aria2Downloader(BaseDownloader):
             result = self._rpc("aria2.getVersion")
             return str((result or {}).get("version", "unknown"))
         except Exception as e:
-            logger.error(f"Aria2 获取版本失败: {e}")
+            logger.debug("Aria2 获取版本失败 error=%s", exception_summary(e))
             return "unknown"
 
     def add_torrent(
@@ -197,7 +198,7 @@ class Aria2Downloader(BaseDownloader):
                 return None
             return self._normalize_info(t, torrent_hash)
         except Exception as e:
-            logger.error(f"Aria2 获取种子信息失败: {e}")
+            logger.warning("Aria2 获取种子信息失败 hash=%r error=%s", torrent_hash, exception_summary(e))
             return None
 
     def get_torrent_files(self, torrent_hash: str) -> List[Dict[str, Any]]:
