@@ -5,7 +5,7 @@
 <h1 align="center">ZongziBay 粽子湾</h1>
 
 <p align="center">
-  在 NAS 上搜索片源、管理下载，把文件整理到自己的媒体目录。
+  搜索片源、管理下载，智能命名，把文件整理到自己的媒体目录
 </p>
 
 <p align="center">
@@ -15,21 +15,22 @@
   <img src="https://img.shields.io/badge/Nuxt-4-64d86d?style=flat-square&amp;logo=nuxt&amp;logoColor=white&amp;labelColor=24292f" alt="Nuxt 4">
 </p>
 
-粽子湾连接你已经在用的下载器。以一季剧集为例，你可以在网页里找到片源或粘贴磁链，打开文件列表，按集勾选正片和字幕，预览整理后的名称，再把任务交给下载器。下载结束后，粽子湾把文件归档到配置好的目录，首页会显示哪些任务完成、哪些文件整理失败。
-
 ![粽子湾首页，包含资源搜索、推荐入口和任务列表](docs/image/ZongziBay_home.png)
 
-## 从搜片到归档
+## 功能
 
-1. **找资源。** 在首页查电影或剧集，查看 TMDB 海报与简介，再去海盗湾或动漫花园找片源。番剧推荐可以按 Bangumi 的放送日历浏览。手里已有磁链时，可以直接解析。
-2. **选文件、定名字。** 列表里可以按格式和标签筛选，树形视图里也可以一次勾选整个文件夹。「智能重命名」会在提交前生成归档名称，支持按电影、剧集、番剧分别设置模板。
-3. **下载并归档。** 任务交给 qBittorrent、Transmission 或 Aria2。电影、剧集和番剧可以各用一套下载和归档目录。需要字幕时，可通过 Assrt 搜索、下载并归档。
+| 功能 | 说明 |
+| --- | --- |
+| **找片源** | 在海盗湾和动漫花园搜种子，也能直接粘贴磁链。 |
+| **看推荐** | 看电影和剧集的海报、简介、评分和榜单，按放送日历找新番。 |
+| **选文件** | 展开磁链里的文件列表，挑正片和字幕，或勾选整个文件夹。 |
+| **管理下载** | 把任务发给 qBittorrent、Transmission 或 Aria2，查看下载、做种和失败原因。 |
+| **改名和归档** | 按片名、年份或季集编号生成文件名，确认后自动归档到指定目录。 |
+| **找字幕** | 在 Assrt 搜字幕，可以下载整包，也可以只选需要的文件。 |
+| **网页设置** | 在浏览器里改下载器、保存目录和命名规则，也能切换深色模式。 |
+| **连接 MCP** | 在 MCP 客户端里搜片源、解析磁链、创建和查看下载任务。 |
 
-如果将归档目录设为 `/media/剧集`，默认模板会将第 1 季第 3 集整理到下面的路径。
-
-```text
-/media/剧集/城市夜航/Season 1/城市夜航 S01E03.mkv
-```
+例如，《城市夜航》第 1 季第 3 集可以整理成 `城市夜航/Season 1/城市夜航 S01E03.mkv`。
 
 ## Docker 部署
 
@@ -75,9 +76,18 @@ npm --prefix web test
 
 默认测试使用模拟服务，真实下载器和数据源联调方式见[测试说明](docs/readme_test.md)。
 
-## 致谢
+## 数据来源和友链
 
-[TMDB](https://www.themoviedb.org/) · [Bangumi](https://bgm.tv/) · [海盗湾](https://thepiratebay.org/) · [动漫花园](https://animes.garden/) · [Anime Garden GitHub](https://github.com/animegarden) · [Assrt](https://assrt.net/) · [LinuxDo](https://linux.do/)
+感谢这些项目提供接口，也感谢 LinuxDo 社区的支持。
+
+| 用途 | 名称 | 链接 |
+| --- | --- | --- |
+| 电影和剧集元数据、推荐榜单 | TMDB（The Movie Database） | [官网](https://www.themoviedb.org/) |
+| 电影和剧集种子搜索 | 海盗湾（The Pirate Bay） | [官网](https://thepiratebay.org/) |
+| 动漫种子搜索 | 动漫花园（Anime Garden） | [GitHub](https://github.com/animegarden) · [镜像站](https://animes.garden/) |
+| 字幕搜索与下载 | 射手网（伪）（Assrt） | [官网](https://assrt.net/) |
+| 放送周历与季度新番 | Bangumi（番组计划） | [官网](https://bgm.tv/) · [API](https://github.com/bangumi/api) |
+| 社区支持 | LinuxDo | [社区](https://linux.do/) |
 
 ## 许可证
 
