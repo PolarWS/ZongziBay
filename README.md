@@ -15,20 +15,9 @@
   <img src="https://img.shields.io/badge/Nuxt-4-64d86d?style=flat-square&amp;logo=nuxt&amp;logoColor=white&amp;labelColor=24292f" alt="Nuxt 4">
 </p>
 
-<p align="center">
-  <a href="#docker-部署">Docker 部署</a> ·
-  <a href="docs/usage_guide.md">使用教程</a> ·
-  <a href="https://blog.polarws.moe/articlePage/21">飞牛 OS 图文部署</a> ·
-  <a href="https://github.com/PolarWS/ZongziBay/releases">版本发布</a>
-</p>
-
 粽子湾连接你已经在用的下载器。以一季剧集为例，你可以在网页里找到片源或粘贴磁链，打开文件列表，按集勾选正片和字幕，预览整理后的名称，再把任务交给下载器。下载结束后，粽子湾把文件归档到配置好的目录，首页会显示哪些任务完成、哪些文件整理失败。
 
-[![粽子湾首页，包含资源搜索、推荐入口和任务列表](docs/image/ZongziBay_home.png)](docs/image/ZongziBay_home.png)
-
-[手机首页](docs/image/home_mobile.png) · [资源搜索详情](docs/image/resource_detail.png) · [磁链解析与任务设置](docs/image/magnet_files.png) · [下载器设置](docs/image/settings_downloader.png)
-
-截图使用示例数据。
+![粽子湾首页，包含资源搜索、推荐入口和任务列表](docs/image/ZongziBay_home.png)
 
 ## 从搜片到归档
 
@@ -44,7 +33,7 @@
 
 ## Docker 部署
 
-准备好 Docker，以及一个粽子湾可以访问的下载器 Web API 或 RPC 地址。镜像提供 `amd64` 和 `arm64` 版本。[Docker Hub](https://hub.docker.com/r/polarws/zongzibay)
+准备好 Docker，以及一个粽子湾可以访问的下载器 Web API 或 RPC 地址。镜像提供 `amd64` 和 `arm64` 版本。
 
 ```bash
 docker run -d \
@@ -61,6 +50,8 @@ docker run -d \
 
 启动后打开 `http://服务器地址:8000`。在初始化向导里创建管理员，选择下载器，填好下载与归档目录，再运行连接测试。qBittorrent 和 Transmission 支持通过下载器移动归档，Aria2 使用复制归档。[安装与首次配置](docs/usage_guide.md)
 
+飞牛 OS 用户可参照实际界面配置容器。[飞牛 OS 图文部署](https://blog.polarws.moe/articlePage/21)
+
 ## API 与 MCP
 
 在「设置 → MCP」创建令牌后，可以复制连接配置到 MCP 客户端。连接地址是 `http://服务器地址:8000/mcp/sse`，支持资源搜索、磁链解析和任务查询等工具。[MCP 工具定义](app/mcp/server.py)
@@ -68,6 +59,7 @@ docker run -d \
 ## 文档
 
 - [获取 TMDB 和 Assrt 密钥](docs/api_keys_guide.md)
+- [版本发布记录](https://github.com/PolarWS/ZongziBay/releases)
 - [镜像构建与发版](docs/release.md)
 
 ## 开发与测试
