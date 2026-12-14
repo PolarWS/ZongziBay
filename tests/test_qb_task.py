@@ -464,6 +464,49 @@ class TestTaskMonitorMapStatus:
 class TestTaskMonitorQbSimulation:
     """模拟 qB 客户端返回：无任务时同步取消/完成；有任务时状态更新"""
 
+    def test_submitting_existing_transmission_torrent_applies_selection_and_resumes(
+        self, monkeypatch, tmp_path, _test_database
+    ):
+        from app.core.db import db
+        from app.core.downloader.transmission import TransmissionDownloader
+
+        service = TaskService()
+        client = MagicMock(spec=TransmissionDownloader)
+        client.capabilities = TransmissionDownloader.capabilities
+        client.get_torrent_info.return_value = {
+            "state": "pausedDL", "save_path": str(tmp_path), "total_size": 1024,
+        }
+        client.get_torrent_files.return_value = [
+            {"path": "Film/video.mp4"},
+            {"path": "Film/subtitle.srt"},
+        ]
+        service.qb_client = client
+        monkeypatch.setattr("app.services.task_service.task_service", service)
+        monkeypatch.setattr("app.services.task_monitor.magnet_service._get_client", lambda: client)
+
+        info_hash = "ef" * 20
+        task_id = service.add_task(AddTaskRequest(
+            taskName="Existing Transmission torrent",
+            sourceUrl=f"magnet:?xt=urn:btih:{info_hash}",
+            sourcePath=str(tmp_path),
+            file_tasks=[{"sourcePath": "Film/subtitle.srt", "targetPath": "", "file_rename": ""}],
+        ))
+        assert db.get_download_task_by_id(task_id)["taskStatus"] == "fetching_metadata"
+        client.get_torrent_info.assert_not_called()
+        monkeypatch.setattr("app.services.task_monitor.db.get_active_tasks", lambda: [
+            db.get_download_task_by_id(task_id)
+        ])
+
+        TaskMonitor()._check_tasks()
+
+        client.add_torrent.assert_not_called()
+        assert [call.args for call in client.set_file_priority.call_args_list] == [
+            (info_hash, [1], 1),
+            (info_hash, [0], 0),
+        ]
+        client.resume_torrents.assert_called_once_with(info_hash)
+        assert db.get_download_task_by_id(task_id)["taskStatus"] == "downloading"
+
     @patch("app.services.task_monitor.db")
     @patch("app.services.task_monitor.magnet_service")
     def test_qb_no_torrent_seeding_marked_completed(self, mock_magnet, mock_db):

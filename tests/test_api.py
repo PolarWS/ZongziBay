@@ -2,29 +2,23 @@
 API 冒烟测试
 覆盖：健康检查、登录、Refresh Token、Logout、Cookie 认证、任务列表、通知、系统配置
 """
-import os
+from pathlib import Path
 
 import pytest
 
 from app.core.security import create_access_token
+from app.core.version import get_version
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _backup_and_restore_config():
-    """备份并恢复项目 config.yml，避免测试写入污染共享配置（如 secret_key）"""
+    """恢复测试会话的临时配置，避免本模块影响其他测试。"""
     from app.core.config import config
-    path = config._config_path
-    backup = None
-    if os.path.exists(path):
-        with open(path, "rb") as f:
-            backup = f.read()
+
+    path = Path(config._config_path)
+    backup = path.read_bytes()
     yield
-    if backup is not None:
-        with open(path, "wb") as f:
-            f.write(backup)
-    else:
-        if os.path.exists(path):
-            os.remove(path)
+    path.write_bytes(backup)
     config.reload()
 
 
@@ -35,6 +29,7 @@ def _backup_and_restore_config():
 def test_health(client):
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
+    assert resp.headers["X-ZongziBay-Version"] == get_version()
     data = resp.json()
     assert data["code"] == 200
     assert data["message"] == "ok"

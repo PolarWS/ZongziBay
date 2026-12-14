@@ -4,6 +4,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --shadow-overlay: 0 4px 16px rgb(0 0 0 / 12%);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -42,6 +43,40 @@
   --color-sidebar-ring: var(--sidebar-ring);
   --animate-accordion-down: accordion-down 0.2s ease-out;
   --animate-accordion-up: accordion-up 0.2s ease-out;
+}
+
+@utility form-field {
+  @apply w-full min-w-0 rounded-lg border border-input bg-background px-3 text-base text-foreground md:text-sm;
+}
+
+.form-field {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  caret-color: var(--primary);
+}
+
+.form-field::selection {
+  background-color: color-mix(in oklab, var(--primary) 35%, var(--background));
+  color: var(--foreground);
+}
+
+.form-field::placeholder {
+  color: var(--muted-foreground);
+}
+
+@media (hover: hover) {
+  .form-field:hover:not(:disabled, :focus) {
+    border-color: color-mix(in oklab, var(--primary) 65%, var(--input));
+  }
+}
+
+.form-field:focus {
+  border-color: var(--ring);
+  outline-color: color-mix(in oklab, var(--ring) 30%, transparent);
+}
+
+.form-field[aria-invalid="true"] {
+  border-color: var(--destructive);
 }
 
 :root {

@@ -12,9 +12,9 @@ ZongziBay 的打包发布由 GitHub Actions 全自动完成：**推送到 `relea
 
 | 分支 | 用途 | 触发的工作流 |
 | --- | --- | --- |
-| `develop` | 日常开发 | `Tests`：后端 pytest + 前端 vitest |
+| `develop` | 日常开发 | `Tests` 运行后端 pytest、前端 Vitest 和静态构建 |
 | `main` | 稳定代码 | `Tests` |
-| `release` | 发版专用 | `Release`：测试 → 构建 → 推 Docker Hub → 打 tag → 建 Release |
+| `release` | 发版专用 | PR 运行 `Tests`，推送运行 `Release` |
 
 发版前把要发布的代码合进 `release`（通常从 `main` 或 `develop` 合并），再升版本号推送。
 
@@ -69,13 +69,12 @@ ZongziBay 的打包发布由 GitHub Actions 全自动完成：**推送到 `relea
 
 1. **校验版本号**：`VERSION`、`web/package.json`、`web/package-lock.json`（两处）
    必须完全一致；tag 不能已经指向别的提交（防止重复发同一版）。
-2. **测试门禁**：后端 `pytest` + 前端 `vitest`，任一失败直接终止，不会动 Docker Hub。
+2. **测试与打包**。运行后端 `pytest` 和前端 `Vitest`，生成静态站点和在线更新包。全部通过后才开始构建并推送镜像。
 3. **多架构构建**：`linux/amd64` + `linux/arm64`（arm64 走 QEMU 模拟），
    推送两个标签：`1.0.0-rc.11` 和 `latest`。
 4. **校验 manifest**：确认推送后的镜像里两种架构都在。
 5. **打 tag**：自动创建并推送 `v1.0.0-rc.11`（提交信息为 `ZongziBay v1.0.0-rc.11`）。
-6. **建 Release**：自动生成变更说明；版本号里带 `-` 的自动勾选 **Pre-release**，
-   并在正文追加 Docker 拉取命令。
+6. **建 Release**。上传在线更新包，自动生成变更说明并附上 Docker 拉取命令。版本号带 `-` 时标记为 **Pre-release**。
 
 因为 tag 是在镜像推送成功之后才创建，构建失败不会留下“有 tag 没镜像”的版本；
 同一版本可以在修好问题后重复推送重跑。

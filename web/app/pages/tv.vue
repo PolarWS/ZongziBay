@@ -30,7 +30,12 @@ const formatRating = (v: number | null | undefined) =>
 
 // 响应式状态：搜索来源、分页与列表
 const searchSource = ref<'piratebay' | 'anime' | 'assrt'>('piratebay')
-const page = ref(Number(route.query.page) || 1)
+const page = computed({
+  get: () => Math.max(1, Number(route.query.page) || 1),
+  set: (value: number) => {
+    void router.push({ path: route.path, query: { ...route.query, page: value > 1 ? String(value) : undefined } })
+  },
+})
 const loading = ref(false)
 const items = ref<API.TMDBTV[]>([])
 const total = ref(0)
@@ -42,13 +47,10 @@ const totalForPagination = computed(() => total.value)
 
 // 关键词或页码变化时同步地址栏并拉取数据
 watch(() => q.value, () => {
-  page.value = 1
-  router.replace({ path: route.path, query: { q: q.value, page: page.value } })
   fetchData()
 })
 
-watch(() => page.value, () => {
-  router.replace({ path: route.path, query: { q: q.value, page: page.value } })
+watch(() => route.query.page, () => {
   fetchData()
 })
 
@@ -102,7 +104,7 @@ const goSearch = async (it: API.TMDBTV) => {
   } else if (searchSource.value === 'assrt') {
     const name = chineseName || getOriginalKeyword(it)
     if (!name) return
-    router.push({ path: '/subtitle', query: { q: name, tmdbName: chineseName, tmdbYear } })
+    router.push({ path: '/subtitle', query: { q: name, tmdbName: chineseName, tmdbYear, type: 'tv' } })
   } else {
     const name = chineseName || getOriginalKeyword(it)
     if (!name) return
@@ -121,7 +123,7 @@ const goSearch = async (it: API.TMDBTV) => {
           <button
             type="button"
             class="px-2.5 py-1.5 sm:px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
-            :class="searchSource === 'piratebay' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+            :class="searchSource === 'piratebay' ? 'bg-green-500 text-white' : 'text-muted-foreground hover:text-foreground'"
             @click="searchSource = 'piratebay'"
           >
             海盗湾
@@ -129,7 +131,7 @@ const goSearch = async (it: API.TMDBTV) => {
           <button
             type="button"
             class="px-2.5 py-1.5 sm:px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
-            :class="searchSource === 'anime' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+            :class="searchSource === 'anime' ? 'bg-green-500 text-white' : 'text-muted-foreground hover:text-foreground'"
             @click="searchSource = 'anime'"
           >
             动漫花园
@@ -137,7 +139,7 @@ const goSearch = async (it: API.TMDBTV) => {
           <button
             type="button"
             class="px-2.5 py-1.5 sm:px-3 text-sm font-medium rounded-md transition-colors cursor-pointer"
-            :class="searchSource === 'assrt' ? 'bg-green-500 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+            :class="searchSource === 'assrt' ? 'bg-green-500 text-white' : 'text-muted-foreground hover:text-foreground'"
             @click="searchSource = 'assrt'"
           >
             ASSRT字幕站
@@ -150,7 +152,7 @@ const goSearch = async (it: API.TMDBTV) => {
       <div
         v-for="it in items"
         :key="it.id"
-        class="group relative rounded-xl border border-border bg-card shadow-sm overflow-hidden transition-all duration-300 hover:shadow-md hover:-translate-y-1 hover:border-primary/50 cursor-pointer flex flex-col h-full"
+        class="group relative rounded-xl border border-border bg-card overflow-hidden transition-colors hover:border-primary/60 cursor-pointer flex flex-col h-full"
         @click="goSearch(it)"
       >
         <div class="aspect-[2/3] overflow-hidden bg-muted relative">

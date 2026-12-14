@@ -98,24 +98,10 @@ onBeforeUnmount(() => {
 
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-3xl max-h-[88vh] overflow-y-auto overflow-x-hidden overscroll-contain w-[92vw] rounded-xl p-0">
-      <!-- 顶部封面：清晰展示 + 底部渐变，与电影模态框一致 -->
-      <div
-        v-if="displayImage"
-        class="relative h-40 sm:h-52 w-full overflow-hidden rounded-t-xl bg-muted"
-      >
-        <img
-          :src="displayImage"
-          alt=""
-          referrerpolicy="no-referrer"
-          class="w-full h-full object-cover"
-        />
-        <div class="absolute inset-0 bg-gradient-to-t from-background via-background/50 to-transparent" />
-      </div>
-
-      <div class="px-6 pb-6 min-w-0" :class="displayImage ? '-mt-16 relative' : 'pt-6'">
-        <div class="flex gap-4">
-          <div class="shrink-0 w-24 sm:w-28 rounded-lg overflow-hidden border border-border/50 shadow-lg bg-muted">
+    <DialogContent class="max-h-[min(48rem,calc(100dvh-2rem))] gap-0 overflow-y-auto overflow-x-hidden overscroll-contain p-0 sm:max-w-3xl max-sm:top-auto max-sm:bottom-0 max-sm:max-h-[calc(100dvh-1rem)] max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none">
+      <div class="min-w-0">
+        <div class="grid grid-cols-[4.25rem_minmax(0,1fr)] items-start gap-3 border-b border-border bg-primary/5 px-4 pb-5 pt-6 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:gap-6 sm:px-7 sm:py-8">
+          <div class="overflow-hidden rounded-lg border border-border bg-muted">
             <img
               v-if="displayImage"
               :src="displayImage"
@@ -128,9 +114,9 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="flex flex-col min-w-0 flex-1 pt-2 sm:pt-4">
+          <div class="flex min-w-0 flex-col pt-2 pe-8 sm:pt-4">
             <DialogHeader class="space-y-1 text-left">
-              <DialogTitle class="text-lg font-semibold tracking-tight leading-snug break-words">
+              <DialogTitle class="text-xl font-bold leading-snug tracking-tight [overflow-wrap:anywhere] sm:text-3xl">
                 {{ displayName }}
               </DialogTitle>
               <DialogDescription v-if="originalName" class="text-sm break-words">
@@ -166,13 +152,11 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="mt-4">
-          <h3 class="text-sm font-semibold mb-1.5">简介</h3>
+        <div class="px-4 pb-6 pt-4 sm:px-7 sm:pt-5">
+          <h3 class="mb-2 text-base font-semibold">简介</h3>
           <p class="text-sm text-muted-foreground leading-relaxed whitespace-pre-line break-words">
             {{ summary }}
           </p>
-        </div>
-
         <a
           v-if="detailUrl"
           :href="detailUrl"
@@ -184,6 +168,7 @@ onBeforeUnmount(() => {
         </a>
 
         <div v-if="loading" class="mt-3 text-xs text-muted-foreground/70">正在加载更多信息…</div>
+        </div>
       </div>
     </DialogContent>
   </Dialog>

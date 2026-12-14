@@ -1,19 +1,15 @@
 <script setup lang="ts">
 import { animeGardenSearch } from '@/api/animeGarden'
 import AppLoadingOverlay from '@/components/AppLoadingOverlay.vue'
+import SearchResultRow from '@/components/SearchResultRow.vue'
+import ResourceMeta from '@/components/ResourceMeta.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
 import AppPagination from '@/components/AppPagination.vue'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import ResourceDetail from '@/components/ResourceDetail.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { ExternalLink, Magnet, X, ArrowUpDown } from 'lucide-vue-next'
+import { ExternalLink, Magnet, X, ArrowUpDown, Search, Tag, HardDrive, Captions, User, Clock, Clapperboard } from 'lucide-vue-next'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +24,15 @@ const FANSUB_TAGS_KEY = 'anime_fansub_tags'
 const customFansubTags = ref<string[]>([])
 const customFansubInput = ref('')
 const selectedFansub = ref('')
-const page = ref(1)
+const page = computed({
+  get: () => Math.max(1, Number(route.query.page) || 1),
+  set: (value: number) => {
+    void router.push({
+      path: route.path,
+      query: { ...route.query, page: value > 1 ? String(value) : undefined },
+    })
+  },
+})
 const pageSize = 20
 // API 声称已完成 —— 仅供参考，分页判断主要靠 hasMore（不信任 API 的 complete 字段）
 const apiComplete = ref(true)
@@ -125,8 +129,6 @@ const tmdbYear = computed(() => (route.query.tmdbYear as string) || '')
 // 地址栏关键词变化时同步输入框并拉取数据
 watch(() => q.value, (v) => {
   inputKeyword.value = v
-  page.value = 1
-  selectedFansub.value = ''
   maxKnownPage.value = 1
   fetchData()
 }, { immediate: false })
@@ -135,9 +137,16 @@ watch(() => page.value, () => {
   fetchData()
 })
 
+watch(() => route.query.fansub, (value) => {
+  selectedFansub.value = typeof value === 'string' ? value : ''
+  maxKnownPage.value = 1
+  fetchData()
+})
+
 // 挂载时从本地恢复自定义标签并拉取搜索数据
 onMounted(() => {
   inputKeyword.value = q.value
+  selectedFansub.value = typeof route.query.fansub === 'string' ? route.query.fansub : ''
   try {
     const raw = localStorage.getItem(FANSUB_TAGS_KEY)
     if (raw) {
@@ -151,10 +160,11 @@ onMounted(() => {
 // 切换选中字幕组并重新请求
 function toggleFansub(name: string) {
   const next = selectedFansub.value === name ? '' : name
-  selectedFansub.value = next
-  page.value = 1
   maxKnownPage.value = 1
-  fetchData()
+  void router.push({
+    path: route.path,
+    query: { ...route.query, fansub: next || undefined, page: undefined },
+  })
 }
 
 // 添加自定义字幕组标签并持久化
@@ -179,30 +189,32 @@ function removeCustomTag(tag: string) {
     localStorage.setItem(FANSUB_TAGS_KEY, JSON.stringify(customFansubTags.value))
   } catch (_) {}
   if (selectedFansub.value === tag) {
-    selectedFansub.value = ''
-    page.value = 1
-    fetchData()
+    void router.push({
+      path: route.path,
+      query: { ...route.query, fansub: undefined, page: undefined },
+    })
   }
 }
 
 // 清空字幕组筛选并刷新
 function clearFansub() {
-  selectedFansub.value = ''
-  page.value = 1
   maxKnownPage.value = 1
-  fetchData()
+  void router.push({
+    path: route.path,
+    query: { ...route.query, fansub: undefined, page: undefined },
+  })
 }
 
 // 提交搜索：只更新关键词，保留 tmdbName/tmdbYear 供磁链页重命名使用
 function onSearch() {
   const v = inputKeyword.value.trim()
   if (!v) return
-  page.value = 1
-  selectedFansub.value = ''
-  router.replace({
+  router.push({
     path: '/anime',
     query: {
       q: v,
+      page: undefined,
+      fansub: undefined,
       ...(tmdbName.value ? { tmdbName: tmdbName.value } : {}),
       ...(tmdbYear.value ? { tmdbYear: tmdbYear.value } : {}),
     },
@@ -263,7 +275,7 @@ function openLink(href: string) {
   if (href) window.open(href, '_blank')
 }
 
-// 跳转磁链任务页并携带 TMDB 信息（体积用 KB 转成可读字符串传给 magnet 页）
+// 跳转磁链任务页并携带 TMDB 信息（体积转成可读字符串传给 magnet 页）
 function openMagnetPage(it: API.AnimeGardenResource) {
   if (!it.magnet) return
   router.push({
@@ -279,12 +291,12 @@ function openMagnetPage(it: API.AnimeGardenResource) {
   })
 }
 
-// 格式化体积显示（KB → MB/GB）
-function formatSize(kb: number) {
-  if (!kb || !Number.isFinite(kb)) return '—'
-  const n = kb / 1024
-  if (n >= 1024) return `${(n / 1024).toFixed(2)} GB`
-  return `${n.toFixed(2)} MB`
+// 格式化体积显示（上游 size 单位为字节 → MB/GB）
+function formatSize(bytes: number) {
+  if (!bytes || !Number.isFinite(bytes)) return '—'
+  const mb = bytes / 1024 / 1024
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`
+  return `${mb.toFixed(2)} MB`
 }
 
 // 格式化 ISO 日期为本地短格式
@@ -301,19 +313,18 @@ function formatDate(iso: string) {
 
 <template>
   <div class="px-2 md:px-0">
-    <div class="flex flex-col gap-4 mb-4">
+    <div class="flex flex-col gap-3 mb-4">
       <h1 class="text-lg font-semibold truncate min-w-0">动漫花园</h1>
       <form class="flex gap-2" @submit.prevent="onSearch">
         <Input
           v-model="inputKeyword"
-          class="flex-1 max-w-md h-9"
+          class="flex-1 max-w-md max-sm:h-11"
           placeholder="输入关键词搜索（支持中文/繁体）"
           type="search"
         />
-        <Button type="submit" class="h-9">搜索</Button>
+        <Button type="submit" class="max-sm:h-11"><Search aria-hidden="true" />搜索</Button>
       </form>
       <div v-if="q" class="flex flex-col gap-2">
-        <p class="text-sm text-muted-foreground">当前搜索：{{ q }}</p>
         <p v-if="queryModified && queryUsed && queryUsed !== q" class="text-xs text-amber-600 dark:text-amber-400">
           💡 搜索词已自动优化，实际搜索：{{ queryUsed }}
         </p>
@@ -325,7 +336,7 @@ function formatDate(iso: string) {
             v-for="opt in SORT_OPTIONS"
             :key="opt.field"
             :variant="sortField === opt.field ? 'default' : 'outline'"
-            class="cursor-pointer hover:opacity-80 select-none h-6 px-2 text-xs leading-none flex items-center gap-0.5 transition-colors"
+            class="cursor-pointer hover:opacity-80 select-none h-8 px-2.5 text-xs leading-none flex items-center gap-0.5 transition-colors"
             @click="toggleSort(opt.field)"
           >
             {{ opt.label }}
@@ -350,7 +361,7 @@ function formatDate(iso: string) {
             v-for="fs in fansubList"
             :key="fs.name"
             :variant="selectedFansub === fs.name ? 'default' : 'outline'"
-            class="cursor-pointer hover:opacity-80 select-none h-7 px-2.5 text-xs leading-none flex items-center"
+            class="cursor-pointer hover:opacity-80 select-none h-8 px-2.5 text-xs leading-none flex items-center"
             @click="toggleFansub(fs.name)"
           >
             {{ fs.name }}
@@ -362,7 +373,7 @@ function formatDate(iso: string) {
               v-for="tag in customFansubTags"
               :key="tag"
               :variant="selectedFansub === tag ? 'default' : 'secondary'"
-              class="cursor-pointer hover:opacity-80 select-none h-7 px-2.5 text-xs leading-none flex items-center gap-0.5 pr-1"
+              class="cursor-pointer hover:opacity-80 select-none h-8 px-2.5 text-xs leading-none flex items-center gap-0.5 pr-1"
               @click="toggleFansub(tag)"
             >
               {{ tag }}
@@ -379,14 +390,15 @@ function formatDate(iso: string) {
             <Input
               v-model="customFansubInput"
               type="text"
-              class="h-7 w-20 sm:w-24 rounded-md border border-input bg-background px-2 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+              control-size="sm"
+              class="w-24 px-2"
               placeholder="自定义标签"
               @keydown.enter="addCustomTag"
             />
             <Button
-              size="sm"
+              size="icon-sm"
               variant="ghost"
-              class="h-7 w-7 p-0 shrink-0"
+              aria-label="添加自定义标签"
               :disabled="!customFansubInput.trim()"
               @click="addCustomTag"
             >
@@ -398,7 +410,7 @@ function formatDate(iso: string) {
             type="button"
             size="sm"
             variant="ghost"
-            class="h-7 text-muted-foreground text-xs shrink-0 px-2"
+            class="text-muted-foreground"
             @click="clearFansub"
           >
             取消筛选
@@ -407,51 +419,26 @@ function formatDate(iso: string) {
       </div>
     </div>
     <AppLoadingOverlay v-if="loading" />
-    <div v-else-if="filteredItems.length > 0" class="rounded-md border border-border bg-card shadow-sm">
-      <ul class="divide-y divide-border">
-        <li
-          v-for="it in filteredItems"
-          :key="it.id"
-          class="p-4 md:p-5 hover:bg-muted/50 cursor-pointer"
-          @click="onOpenDetails(it)"
-        >
-          <div class="text-sm font-medium break-words">
-            {{ it.title }}
-          </div>
-          <div class="mt-2 text-xs text-muted-foreground grid grid-cols-[1fr_auto] items-center gap-y-2 gap-x-6">
-            <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
-              <span>类型 {{ it.type }}</span>
-              <span>大小 {{ formatSize(it.size) }}</span>
-              <span v-if="it.fansub?.name">字幕 {{ it.fansub.name }}</span>
-              <span v-if="it.publisher?.name">发布 {{ it.publisher.name }}</span>
-              <span>时间 {{ formatDate(it.createdAt) }}</span>
-            </div>
-            <div class="justify-self-end flex gap-2">
-              <Button
-                v-if="it.href"
-                size="sm"
-                variant="ghost"
-                class="h-7"
-                @click.stop="openLink(it.href)"
-              >
-                原页
-              </Button>
-              <Button
-                v-if="it.magnet"
-                size="sm"
-                variant="outline"
-                class="h-7"
-                @click.stop="openMagnetPage(it)"
-              >
-                磁力
-              </Button>
-            </div>
-          </div>
-        </li>
-      </ul>
-    </div>
+    <ul v-else-if="filteredItems.length > 0" class="space-y-2.5">
+      <SearchResultRow v-for="it in filteredItems" :key="it.id" :title="it.title" @open="onOpenDetails(it)">
+        <ResourceMeta v-if="it.type" :icon="Tag" label="类型" :value="it.type" />
+        <ResourceMeta :icon="HardDrive" label="大小" :value="formatSize(it.size)" />
+        <ResourceMeta v-if="it.fansub?.name" :icon="Captions" label="字幕组" :value="it.fansub.name" />
+        <ResourceMeta v-if="it.publisher?.name && it.publisher.name !== it.fansub?.name" :icon="User" label="发布者" :value="it.publisher.name" />
+        <ResourceMeta v-if="it.createdAt" :icon="Clock" label="发布时间" :value="formatDate(it.createdAt)" />
+        <template v-if="it.href || it.magnet" #actions>
+          <Button v-if="it.href" size="icon-sm" variant="ghost" aria-label="打开原页" title="打开原页" @click="openLink(it.href)">
+            <ExternalLink class="size-4" aria-hidden="true" />
+          </Button>
+          <Button v-if="it.magnet" size="sm" variant="outline" @click="openMagnetPage(it)">
+            <Magnet class="size-4" aria-hidden="true" />
+            解析磁力
+          </Button>
+        </template>
+      </SearchResultRow>
+    </ul>
     <AppEmpty v-else :title="errMsg ? '搜索失败' : '暂无结果'">
-      <Button v-if="errMsg" size="sm" class="h-8" @click="fetchData">刷新</Button>
+      <Button v-if="errMsg" size="sm" @click="fetchData">刷新</Button>
     </AppEmpty>
     <div v-if="filteredItems.length > 0" class="flex flex-col items-center gap-2 mt-4 mb-4">
       <p class="text-sm text-muted-foreground">
@@ -464,58 +451,29 @@ function formatDate(iso: string) {
         :total="totalForPagination"
       />
     </div>
-    <Dialog v-model:open="open">
-      <DialogContent class="max-w-2xl max-h-[85vh] overflow-y-auto w-[90vw] sm:w-full rounded-xl">
-        <DialogHeader>
-          <DialogTitle class="text-lg font-semibold tracking-tight leading-normal line-clamp-2">{{ selected?.title || '详情' }}</DialogTitle>
-          <DialogDescription>
-            动漫花园资源详情
-          </DialogDescription>
-        </DialogHeader>
-        <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-6 p-4 rounded-lg bg-muted/30 border border-border/50">
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs">类型</span>
-            <span class="font-mono text-sm">{{ selected?.type || '—' }}</span>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs">大小</span>
-            <span class="font-mono text-sm">{{ selected ? formatSize(selected.size) : '—' }}</span>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs">字幕组</span>
-            <span class="font-mono text-sm">{{ selected?.fansub?.name || '—' }}</span>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs">发布者</span>
-            <span class="font-mono text-sm">{{ selected?.publisher?.name || '—' }}</span>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs">时间</span>
-            <span class="font-mono text-sm">{{ selected ? formatDate(selected.createdAt) : '—' }}</span>
-          </div>
-        </div>
-        <div class="mt-2 flex flex-wrap gap-2 justify-center items-center">
-          <Button
-            v-if="selected?.href"
-            size="sm"
-            variant="outline"
-            class="!h-8 gap-2"
-            @click="selected && openLink(selected.href)"
-          >
-            <ExternalLink class="w-4 h-4" />
-            打开原页
-          </Button>
-          <Button
-            v-if="selected?.magnet"
-            size="sm"
-            class="!h-[31px] gap-2"
-            @click="selected && openMagnetPage(selected)"
-          >
-            <Magnet class="w-4 h-4" />
-            磁力链接
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <ResourceDetail
+      v-model:open="open"
+      source="动漫花园"
+      :title="selected?.title || '资源详情'"
+      :icon="Clapperboard"
+      :highlights="[
+        { icon: HardDrive, label: '大小', value: selected ? formatSize(selected.size) : undefined },
+        { icon: Tag, label: '类型', value: selected?.type },
+      ]"
+      :fields="[
+        { icon: Captions, label: '字幕组', value: selected?.fansub?.name },
+        { icon: User, label: '发布者', value: selected?.publisher?.name },
+        { icon: Clock, label: '发布时间', value: selected ? formatDate(selected.createdAt) : undefined },
+      ]"
+    >
+      <template v-if="selected?.href || selected?.magnet" #actions>
+        <Button v-if="selected?.href" variant="outline" @click="selected && openLink(selected.href)">
+          <ExternalLink aria-hidden="true" />打开原页
+        </Button>
+        <Button v-if="selected?.magnet" @click="selected && openMagnetPage(selected)">
+          <Magnet aria-hidden="true" />解析磁力
+        </Button>
+      </template>
+    </ResourceDetail>
   </div>
 </template>

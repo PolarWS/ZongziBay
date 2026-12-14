@@ -5,10 +5,16 @@ import { checkConnectionApiV1MagnetCheckGet } from '@/api/magnet'
 import { searchTorrentsApiV1PiratebaySearchGet } from '@/api/pirateBay'
 import { getConfigApiV1SystemConfigGet, saveConfigApiV1SystemConfigPut, applyDefaultTmdbKeyApiV1SystemConfigApplyDefaultTmdbKeyPost, applyDefaultAssrtKeyApiV1SystemConfigApplyDefaultAssrtKeyPost } from '@/api/system'
 import { getTrendingMoviesApiV1TmdbTrendingMovieGet } from '@/api/tmdb'
+import request from '@/request'
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
+import Input from '@/components/ui/input/Input.vue'
 import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import Checkbox from '@/components/ui/checkbox/Checkbox.vue'
-import { Palette, Info, Shield, Clapperboard, DownloadCloud, Server, HardDrive, Wand2, Link2, CheckCircle, XCircle, Loader, RefreshCw, ArrowUpCircle, Key, Copy, Eye, EyeOff, ChevronDown, Ban, Play, Trash2 } from 'lucide-vue-next'
+import SettingsHelp from '@/components/SettingsHelp.vue'
+import DownloaderLogo from '@/components/DownloaderLogo.vue'
+import { Palette, Info, Shield, Clapperboard, DownloadCloud, Server, HardDrive, Wand2, Link2, CheckCircle, XCircle, Loader, RefreshCw, ArrowUpCircle, Key, Copy, Eye, EyeOff, ChevronDown, Ban, Play, Trash2, Plug, ArrowUpRight, FolderInput, Repeat2, TriangleAlert, Download, Save, Monitor, Search, Film, User, LockKeyhole, Globe, Languages, Clock, Braces, FolderDown, Folder, Tv } from 'lucide-vue-next'
 import { getApiTokens, createApiToken, toggleApiToken, deleteApiToken } from '@/api/apiTokens'
 import { onClickOutside } from '@vueuse/core'
 import pkg from '../../package.json'
@@ -66,7 +72,24 @@ const CONFIG_TABS = new Set<SettingsTab>([
   'trackers',
 ])
 
-const activeTab = ref<SettingsTab>('prefs')
+const route = useRoute()
+const router = useRouter()
+const activeTab = computed<SettingsTab>({
+  get() {
+    const section = route.query.section
+    return typeof section === 'string' && SETTINGS_TABS.some(tab => tab.id === section)
+      ? section as SettingsTab
+      : 'prefs'
+  },
+  set(section) {
+    const query = { ...route.query }
+    if (section === 'prefs') delete query.section
+    else query.section = section
+    void router.push({ path: route.path, query })
+  },
+})
+const activeSection = computed(() => SETTINGS_TABS.find(tab => tab.id === activeTab.value))
+const activeTabLabel = computed(() => activeSection.value?.label)
 const isConfigTab = computed(() => CONFIG_TABS.has(activeTab.value))
 
 // --- 系统配置（可编辑并保存到服务端 config 文件，按字段编辑）---
@@ -121,33 +144,64 @@ const qbApiKeyConfigured = ref(false)
 const assrtTokenConfigured = ref(false)
 
 // --- 版本更新检测 ---
-const currentVersion = pkg.version
 const checkingUpdate = ref(false)
+const installingUpdate = ref(false)
 const latestVersion = ref<string | null>(null)
+const serverVersion = ref(pkg.version)
+const updateStatus = ref<any>(null)
 const updateChecked = ref(false)
+let updatePoll: ReturnType<typeof setInterval> | undefined
 
 const hasUpdate = computed(() => {
   if (!latestVersion.value) return false
-  return latestVersion.value !== currentVersion
+  return latestVersion.value !== serverVersion.value
 })
 
-const checkUpdate = async () => {
+const loadUpdateStatus = async (showError = true) => {
   checkingUpdate.value = true
-  updateChecked.value = false
   try {
-    const res = await fetch('https://raw.githubusercontent.com/PolarWS/ZongziBay/main/VERSION', {
-      cache: 'no-cache',
-    })
-    if (!res.ok) throw new Error('获取版本信息失败')
-    const text = await res.text()
-    latestVersion.value = text.trim()
+    const response = await request<{ data: Record<string, any> }>('/api/v1/system/updates', { method: 'GET' })
+    updateStatus.value = response.data
+    serverVersion.value = response.data.current_version || pkg.version
+    latestVersion.value = response.data.latest_version
     updateChecked.value = true
   } catch (e: any) {
-    toast.error(e?.message || '检查更新失败')
+    if (showError) toast.error(e?.message || '检查更新失败')
   } finally {
     checkingUpdate.value = false
   }
 }
+
+const checkUpdate = loadUpdateStatus
+
+const installUpdate = async () => {
+  installingUpdate.value = true
+  try {
+    const response = await request<{ data: Record<string, any> }>('/api/v1/system/updates', { method: 'POST' })
+    updateStatus.value = response.data
+    updatePoll = setInterval(async () => {
+      await loadUpdateStatus(false)
+      const phase = updateStatus.value?.phase
+      if (phase === 'error' || (phase === 'idle' && updateStatus.value?.current_version === updateStatus.value?.target_version)) {
+        if (updatePoll) clearInterval(updatePoll)
+        updatePoll = undefined
+        installingUpdate.value = false
+        if (phase === 'error') toast.error(updateStatus.value.message || '更新失败')
+        else {
+          serverVersion.value = updateStatus.value.current_version
+          toast.success('更新完成，应用已重启')
+        }
+      }
+    }, 2500)
+  } catch (e: any) {
+    installingUpdate.value = false
+    toast.error(e?.message || '启动更新失败')
+  }
+}
+
+onUnmounted(() => {
+  if (updatePoll) clearInterval(updatePoll)
+})
 
 const confirmApplyDefaultKeys = async () => {
   const target = defaultKeyTarget.value
@@ -184,15 +238,14 @@ const applyDefaultAssrtKey = () => {
 const securityUsername = ref('')
 const securityPassword = ref('')
 const securitySecretKey = ref('')
+const securitySecretKeyConfigured = ref(false)
 const securityAlgorithm = ref('')
 const securityAccessTokenExpireMinutes = ref<number | null>(null)
+const securityRefreshTokenExpireDays = ref<number | null>(null)
 
 function generateSecuritySecretKey() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-  let key = ''
-  for (let i = 0; i < 32; i++) {
-    key += chars.charAt(Math.floor(Math.random() * chars.length))
-  }
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const key = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
   securitySecretKey.value = key
   toast.success('JWT 密钥已随机生成')
 }
@@ -201,6 +254,30 @@ const tmdbApiKey = ref('')
 const tmdbLanguage = ref('')
 const tmdbApiDomain = ref('')
 const tmdbImageDomain = ref('')
+const DEFAULT_TMDB_API_DOMAIN = 'api.themoviedb.org'
+const DEFAULT_TMDB_IMAGE_DOMAIN = 'image.tmdb.org'
+const tmdbAdvancedSection = ref<string>()
+const tmdbConfigChanged = computed(() => {
+  const saved = originalConfig.value?.tmdb
+  return tmdbApiKey.value.trim() !== displaySecret(saved?.api_key).trim()
+    || tmdbLanguage.value !== (saved?.language ?? '')
+    || tmdbApiDomain.value !== (saved?.api_domain ?? '')
+    || tmdbImageDomain.value !== (saved?.image_domain ?? '')
+})
+
+function isCustomTmdbDomain(value: string, defaultDomain: string) {
+  const domain = value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
+  return domain !== '' && domain !== defaultDomain
+}
+
+watch(() => originalConfig.value?.tmdb, (saved, previous) => {
+  if (saved?.api_key !== previous?.api_key
+    || saved?.language !== previous?.language
+    || saved?.api_domain !== previous?.api_domain
+    || saved?.image_domain !== previous?.image_domain) {
+    testResults.tmdb = null
+  }
+})
 
 const qbHost = ref('')
 const qbUsername = ref('')
@@ -215,6 +292,7 @@ const qbSeedingDeleteFiles = ref(false)
 // 下载器后端选择：qbittorrent / transmission / aria2
 type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2'
 const downloaderType = ref<DownloaderType>('qbittorrent')
+const savedDownloaderType = computed<DownloaderType>(() => originalConfig.value?.downloader?.active || 'qbittorrent')
 const tmHost = ref('')
 const tmUsername = ref('')
 const tmPassword = ref('')
@@ -301,16 +379,36 @@ const renamePreviewAnime = computed(() =>
 )
 
 const trackersText = ref('')
+const invalidTrackerLines = computed(() => trackersText.value
+  .split('\n')
+  .map((tracker, index) => ({ tracker: tracker.trim(), line: index + 1 }))
+  .filter(({ tracker }) => tracker && !/^(?:udp|https?):\/\/[^\s]+$/i.test(tracker)))
+
+const invalidRenameTemplates = computed(() => {
+  const supported = new Set(['name', 'year', 'season', 'ss', 'episode', 'ee', 'extra', 'sub_suffix', 'ext'])
+  const templates: Array<[string, string]> = [
+    ['电影', smartRenameMovie.value],
+    ['剧集', smartRenameTv.value],
+    ['番剧', smartRenameAnime.value],
+  ]
+  return templates.flatMap(([label, template]) => {
+    const unknown = [...template.matchAll(/\{([^{}]+)\}/g)]
+      .map(match => match[1])
+      .filter(name => !supported.has(name))
+    return unknown.length ? [`${label}模板包含未知占位符：${[...new Set(unknown)].join('、')}`] : []
+  })
+})
 
 const applyConfigToForm = (cfg: Record<string, any>) => {
   const security = cfg.security || {}
   securityUsername.value = security.username ?? ''
   securityPasswordConfigured.value = !!(security.password && security.password !== '')
   securityPassword.value = displaySecret(security.password)
-  // secret_key 后端不脱敏，直接展示；若碰巧为 **** 则留空
+  securitySecretKeyConfigured.value = !!(security.secret_key && security.secret_key !== '')
   securitySecretKey.value = displaySecret(security.secret_key)
   securityAlgorithm.value = security.algorithm ?? ''
   securityAccessTokenExpireMinutes.value = security.access_token_expire_minutes ?? null
+  securityRefreshTokenExpireDays.value = security.refresh_token_expire_days ?? null
 
   const tmdb = cfg.tmdb || {}
   tmdbApiKeyConfigured.value = !!(tmdb.api_key && tmdb.api_key !== '')
@@ -318,6 +416,9 @@ const applyConfigToForm = (cfg: Record<string, any>) => {
   tmdbLanguage.value = tmdb.language ?? ''
   tmdbApiDomain.value = tmdb.api_domain ?? ''
   tmdbImageDomain.value = tmdb.image_domain ?? ''
+  const hasCustomTmdbDomain = isCustomTmdbDomain(tmdbApiDomain.value, DEFAULT_TMDB_API_DOMAIN)
+    || isCustomTmdbDomain(tmdbImageDomain.value, DEFAULT_TMDB_IMAGE_DOMAIN)
+  tmdbAdvancedSection.value = hasCustomTmdbDomain ? 'domains' : undefined
   isDefaultTmdbKey.value = !!tmdb._is_default_key
 
   // downloader 节：后端类型 + Transmission/Aria2 连接信息
@@ -392,12 +493,14 @@ const applyConfigToForm = (cfg: Record<string, any>) => {
 }
 
 const loadConfig = async () => {
+  if (hasUnsavedConfig.value && !window.confirm('当前设置有未保存的修改，重新加载会丢弃这些修改。继续吗？')) return
   loadingConfig.value = true
   try {
     const res = await getConfigApiV1SystemConfigGet()
     const data = (res as any)?.data || {}
     originalConfig.value = data && typeof data === 'object' ? data : {}
     applyConfigToForm(originalConfig.value)
+    configFormSnapshot.value = configFormState.value
   } catch {
     toast.error('加载配置失败')
     originalConfig.value = {}
@@ -406,6 +509,59 @@ const loadConfig = async () => {
   }
 }
 
+const configFormState = computed(() => JSON.stringify({
+  securityUsername: securityUsername.value,
+  securityPassword: securityPassword.value,
+  securitySecretKey: securitySecretKey.value,
+  securityAlgorithm: securityAlgorithm.value,
+  securityAccessTokenExpireMinutes: securityAccessTokenExpireMinutes.value,
+  securityRefreshTokenExpireDays: securityRefreshTokenExpireDays.value,
+  tmdbApiKey: tmdbApiKey.value,
+  tmdbLanguage: tmdbLanguage.value,
+  tmdbApiDomain: tmdbApiDomain.value,
+  tmdbImageDomain: tmdbImageDomain.value,
+  downloaderType: downloaderType.value,
+  tmHost: tmHost.value,
+  tmUsername: tmUsername.value,
+  tmPassword: tmPassword.value,
+  aria2Host: aria2Host.value,
+  aria2Secret: aria2Secret.value,
+  qbHost: qbHost.value,
+  qbUsername: qbUsername.value,
+  qbPassword: qbPassword.value,
+  qbApiKey: qbApiKey.value,
+  qbUseCopy: qbUseCopy.value,
+  qbCopyDeleteOnComplete: qbCopyDeleteOnComplete.value,
+  qbSeedingLimitRatio: qbSeedingLimitRatio.value,
+  qbSeedingDeleteOnRatioReached: qbSeedingDeleteOnRatioReached.value,
+  qbSeedingDeleteFiles: qbSeedingDeleteFiles.value,
+  piratebayUrl: piratebayUrl.value,
+  piratebayParams: piratebayParams.value,
+  animeGardenUrl: animeGardenUrl.value,
+  animeGardenPageSize: animeGardenPageSize.value,
+  bangumiApiUrl: bangumiApiUrl.value,
+  assrtToken: assrtToken.value,
+  assrtBaseUrl: assrtBaseUrl.value,
+  pathsDownloadRootPath: pathsDownloadRootPath.value,
+  pathsTargetRootPath: pathsTargetRootPath.value,
+  pathsRootPath: pathsRootPath.value,
+  pathsDefaultDownloadPath: pathsDefaultDownloadPath.value,
+  pathsMovieDownloadPath: pathsMovieDownloadPath.value,
+  pathsTvDownloadPath: pathsTvDownloadPath.value,
+  pathsAnimeDownloadPath: pathsAnimeDownloadPath.value,
+  pathsTempDownloadPath: pathsTempDownloadPath.value,
+  pathsDefaultTargetPath: pathsDefaultTargetPath.value,
+  pathsMovieTargetPath: pathsMovieTargetPath.value,
+  pathsTvTargetPath: pathsTvTargetPath.value,
+  pathsAnimeTargetPath: pathsAnimeTargetPath.value,
+  smartRenameMovie: smartRenameMovie.value,
+  smartRenameTv: smartRenameTv.value,
+  smartRenameAnime: smartRenameAnime.value,
+  trackersText: trackersText.value,
+}))
+const configFormSnapshot = ref('')
+const hasUnsavedConfig = computed(() => configFormSnapshot.value !== '' && configFormState.value !== configFormSnapshot.value)
+
 const saveConfig = async () => {
   const cfg: Record<string, any> = JSON.parse(JSON.stringify(originalConfig.value || {})) as any
 
@@ -413,27 +569,43 @@ const saveConfig = async () => {
   cfg.security.username = securityUsername.value
   const passwordToSave = saveSecret(securityPassword.value, securityPasswordConfigured.value)
   cfg.security.password = passwordToSave !== MASKED ? await sha256(passwordToSave) : passwordToSave
-  cfg.security.secret_key = securitySecretKey.value
+  cfg.security.secret_key = saveSecret(securitySecretKey.value, securitySecretKeyConfigured.value)
   cfg.security.algorithm = securityAlgorithm.value
   if (securityAccessTokenExpireMinutes.value != null) {
     cfg.security.access_token_expire_minutes = securityAccessTokenExpireMinutes.value
   }
+  if (securityRefreshTokenExpireDays.value != null) {
+    cfg.security.refresh_token_expire_days = securityRefreshTokenExpireDays.value
+  }
 
   // JWT 密钥不允许为空或太短
-  const finalSecretKey = cfg.security.secret_key !== '****' ? cfg.security.secret_key : (originalConfig.value?.security?.secret_key || '')
+  const finalSecretKey = cfg.security.secret_key !== MASKED ? cfg.security.secret_key : (securitySecretKeyConfigured.value ? 'configured' : '')
   if (!finalSecretKey || finalSecretKey === 'CHANGE_THIS_SECRET_KEY') {
     toast.error('JWT 密钥不能为空或使用默认值，请设置一个安全密钥')
     return
   }
-  if (finalSecretKey !== '****' && finalSecretKey.length < 16) {
+  if (cfg.security.secret_key !== MASKED && finalSecretKey.length < 16) {
     toast.error('JWT 密钥长度至少 16 个字符，请重新生成')
     return
   }
-  if (cfg.security.secret_key === '****') {
-    // 用户未修改，保留原值，不传入空串
-    delete cfg.security.secret_key
+  if (securityAccessTokenExpireMinutes.value == null || !Number.isInteger(securityAccessTokenExpireMinutes.value)
+    || securityAccessTokenExpireMinutes.value < 1 || securityAccessTokenExpireMinutes.value > 525600) {
+    toast.error('Access Token 过期时间须为 1 至 525600 分钟')
+    return
   }
-
+  if (securityRefreshTokenExpireDays.value == null || !Number.isInteger(securityRefreshTokenExpireDays.value)
+    || securityRefreshTokenExpireDays.value < 1 || securityRefreshTokenExpireDays.value > 3650) {
+    toast.error('Refresh Token 过期时间须为 1 至 3650 天')
+    return
+  }
+  if (invalidTrackerLines.value.length) {
+    toast.error(`第 ${invalidTrackerLines.value[0].line} 行 Tracker 地址格式无效`)
+    return
+  }
+  if (invalidRenameTemplates.value.length) {
+    toast.error(invalidRenameTemplates.value[0])
+    return
+  }
   cfg.tmdb = cfg.tmdb || {}
   cfg.tmdb.api_key = saveSecret(tmdbApiKey.value, tmdbApiKeyConfigured.value)
   cfg.tmdb.language = tmdbLanguage.value
@@ -506,12 +678,14 @@ const saveConfig = async () => {
   cfg.smart_rename.anime = smartRenameAnime.value
 
   const lines = (trackersText.value || '').split('\n').map((t) => t.trim()).filter(Boolean)
-  cfg.trackers = lines
+  cfg.trackers = [...new Set(lines)]
 
   savingConfig.value = true
   try {
     await saveConfigApiV1SystemConfigPut(cfg)
     originalConfig.value = cfg
+    securitySecretKeyConfigured.value = !!cfg.security.secret_key
+    configFormSnapshot.value = configFormState.value
     toast.success('配置已保存')
   } catch (e: any) {
     toast.error(e?.message || '保存失败')
@@ -521,6 +695,7 @@ const saveConfig = async () => {
 }
 
 const testTmdb = async () => {
+  const testedConfig = originalConfig.value?.tmdb
   testing.tmdb = true
   testResults.tmdb = null
   try {
@@ -528,10 +703,10 @@ const testTmdb = async () => {
     const data = (res as any)?.data
     const items = data?.results || data?.items || data?.data?.results || []
     toast.success(`TMDB 连接正常${Array.isArray(items) ? `（返回 ${items.length} 条）` : ''}`)
-    testResults.tmdb = true
+    if (originalConfig.value?.tmdb === testedConfig) testResults.tmdb = true
   } catch (e: any) {
     toast.error(e?.message || 'TMDB 连接失败')
-    testResults.tmdb = false
+    if (originalConfig.value?.tmdb === testedConfig) testResults.tmdb = false
   } finally {
     testing.tmdb = false
   }
@@ -588,7 +763,7 @@ const testAssrt = async () => {
   }
 }
 
-const DOWNLOADER_LABEL: Record<string, string> = {
+const DOWNLOADER_LABEL: Record<DownloaderType, string> = {
   qbittorrent: 'qBittorrent',
   transmission: 'Transmission',
   aria2: 'Aria2',
@@ -597,7 +772,7 @@ const DOWNLOADER_LABEL: Record<string, string> = {
 const testQb = async () => {
   testing.qb = true
   testResults.qb = null
-  const label = DOWNLOADER_LABEL[downloaderType.value] || '下载器'
+  const label = DOWNLOADER_LABEL[savedDownloaderType.value] || '下载器'
   try {
     const res = await checkConnectionApiV1MagnetCheckGet()
     const data = (res as any)?.data
@@ -892,20 +1067,27 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div class="space-y-4 sm:space-y-6">
     <h1 class="text-2xl font-semibold tracking-tight">设置</h1>
 
-    <div class="flex flex-col gap-6 lg:flex-row lg:items-start">
-      <!-- 分类导航：宽屏为左侧竖向侧栏，窄屏为顶部换行药丸 -->
-      <nav class="lg:sticky lg:top-20 lg:w-52 lg:shrink-0">
-        <div class="flex flex-wrap gap-1.5 rounded-xl border border-border bg-card p-1.5 shadow-sm lg:flex-col">
+    <div class="flex flex-col gap-4 sm:gap-6 lg:flex-row lg:items-start">
+      <nav aria-label="设置分类" class="lg:sticky lg:top-20 lg:w-52 lg:shrink-0">
+        <div class="relative sm:hidden">
+          <component :is="activeSection?.icon" class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-primary" aria-hidden="true" />
+          <select v-model="activeTab" class="form-field h-11 appearance-none ps-10 pe-10" aria-label="设置分类">
+            <option v-for="tab in SETTINGS_TABS" :key="tab.id" :value="tab.id">{{ tab.label }}</option>
+          </select>
+          <ChevronDown class="pointer-events-none absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+        </div>
+        <div class="hidden flex-wrap gap-1.5 rounded-xl border border-border bg-card p-1.5 sm:flex lg:flex-col">
           <button
             v-for="tab in SETTINGS_TABS"
             :key="tab.id"
             type="button"
             class="flex flex-1 min-w-[calc(33.333%-0.5rem)] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium transition-colors sm:min-w-0 lg:w-full lg:flex-none lg:justify-start"
+            :aria-current="activeTab === tab.id ? 'true' : undefined"
             :class="activeTab === tab.id
-              ? 'bg-primary text-primary-foreground shadow-sm'
+              ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
             @click="activeTab = tab.id"
           >
@@ -916,31 +1098,28 @@ onUnmounted(() => {
       </nav>
 
       <!-- 内容区 -->
-      <div class="min-w-0 flex-1 space-y-6">
+      <div class="min-w-0 flex-1 space-y-6 max-sm:[&_input.form-field]:min-h-11">
 
     <!-- 偏好 -->
     <section v-show="activeTab === 'prefs'" class="rounded-xl border border-border bg-card p-5 sm:p-7 space-y-5">
       <div class="space-y-5">
         <div class="space-y-3">
-          <Label>主题</Label>
+          <Label><Monitor class="size-4 text-muted-foreground" aria-hidden="true" />主题</Label>
           <div class="flex flex-wrap gap-2">
             <Button
               :variant="theme === 'light' ? 'default' : 'outline'"
-              size="sm"
               @click="setTheme('light')"
             >
               浅色
             </Button>
             <Button
               :variant="theme === 'dark' ? 'default' : 'outline'"
-              size="sm"
               @click="setTheme('dark')"
             >
               深色
             </Button>
             <Button
               :variant="theme === 'system' ? 'default' : 'outline'"
-              size="sm"
               @click="setTheme('system')"
             >
               跟随系统
@@ -948,25 +1127,22 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="space-y-3">
-          <Label>推荐页 / 搜索跳转默认来源</Label>
+          <Label><Search class="size-4 text-muted-foreground" aria-hidden="true" />推荐页 / 搜索跳转默认来源</Label>
           <div class="flex flex-wrap gap-2">
             <Button
               :variant="defaultSearchSource === 'piratebay' ? 'default' : 'outline'"
-              size="sm"
               @click="setDefaultSearchSource('piratebay')"
             >
               海盗湾
             </Button>
             <Button
               :variant="defaultSearchSource === 'anime' ? 'default' : 'outline'"
-              size="sm"
               @click="setDefaultSearchSource('anime')"
             >
               动漫花园
             </Button>
             <Button
               :variant="defaultSearchSource === 'assrt' ? 'default' : 'outline'"
-              size="sm"
               @click="setDefaultSearchSource('assrt')"
             >
               ASSRT字幕站
@@ -974,18 +1150,16 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="space-y-3">
-          <Label>首页默认类型</Label>
+          <Label><Film class="size-4 text-muted-foreground" aria-hidden="true" />首页默认类型</Label>
           <div class="flex flex-wrap gap-2">
             <Button
               :variant="defaultType === 'movie' ? 'default' : 'outline'"
-              size="sm"
               @click="setDefaultType('movie')"
             >
               电影
             </Button>
             <Button
               :variant="defaultType === 'tv' ? 'default' : 'outline'"
-              size="sm"
               @click="setDefaultType('tv')"
             >
               剧集
@@ -1005,7 +1179,7 @@ onUnmounted(() => {
               @click="setShowChan(!showZongzibayChan)"
             >
               <span
-                class="pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-lg transform transition-transform duration-200"
+              class="pointer-events-none inline-block h-5 w-5 rounded-full bg-white transform transition-transform duration-200"
                 :class="showZongzibayChan ? 'translate-x-5' : 'translate-x-0'"
               />
             </button>
@@ -1017,15 +1191,62 @@ onUnmounted(() => {
     <!-- 系统配置（可编辑并保存到服务端 config 文件） -->
     <!-- 用 div 而非 form：多组密码/密钥字段放进同一 form 会触发 Chrome 密码表单启发式警告 -->
     <div v-if="isConfigTab">
-    <section class="rounded-xl border border-border bg-card p-5 sm:p-7 space-y-5">
-      <div class="space-y-6">
-        <div v-show="activeTab === 'tmdb' || activeTab === 'qb' || activeTab === 'services'" class="space-y-3">
-          <p class="text-xs text-muted-foreground">
-            说明：以下按钮仅用于测试连通性/鉴权是否正常，不会保存配置，也不会创建下载任务或写入数据。
+    <section class="space-y-5 rounded-xl border border-border bg-card p-4 sm:p-7" aria-labelledby="settings-panel-title">
+      <header class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h2 id="settings-panel-title" class="flex items-center gap-2 text-lg font-semibold">
+          <component :is="activeSection?.icon" class="size-5 shrink-0 text-primary" aria-hidden="true" />
+          {{ activeTabLabel }}
+        </h2>
+        <div v-if="activeTab === 'tmdb'" class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p aria-live="polite" class="text-sm">
+            <span v-if="tmdbConfigChanged" class="text-muted-foreground">测试使用已保存的配置</span>
+            <span v-else-if="testResults.tmdb === true" class="flex items-center gap-1.5 text-foreground">
+              <CheckCircle class="size-4 text-primary" />连接正常
+            </span>
+            <span v-else-if="testResults.tmdb === false" class="flex items-center gap-1.5 text-destructive">
+              <XCircle class="size-4" />连接失败
+            </span>
           </p>
+          <Button
+            variant="outline"
+            type="button"
+            class="max-sm:h-11"
+            :disabled="testing.tmdb || testing.all || loadingConfig || savingConfig || applyingDefaults.tmdb"
+            @click="testTmdb"
+          >
+            <Loader v-if="testing.tmdb" class="size-4 animate-spin" />
+            <Plug v-else class="size-4" />
+            {{ testing.tmdb ? '测试中…' : '测试连接' }}
+          </Button>
+        </div>
+        <div v-else-if="activeTab === 'qb'" class="flex items-center gap-1">
+          <Button
+            variant="outline"
+            type="button"
+            class="max-sm:h-11"
+            :disabled="testing.qb || testing.all || loadingConfig || savingConfig"
+            @click="testQb"
+          >
+            <Loader v-if="testing.qb" class="size-4 animate-spin" aria-hidden="true" />
+            <CheckCircle v-else-if="testResults.qb === true" class="size-4 text-primary" aria-hidden="true" />
+            <XCircle v-else-if="testResults.qb === false" class="size-4 text-destructive" aria-hidden="true" />
+            <Plug v-else class="size-4" aria-hidden="true" />
+            {{ testing.qb ? '测试中…' : '测试连接' }}
+          </Button>
+          <span role="status" class="sr-only">
+            {{ testResults.qb === true ? '连接正常' : testResults.qb === false ? '连接失败' : '' }}
+          </span>
+          <SettingsHelp label="连接测试说明">
+            测试使用已保存的 {{ DOWNLOADER_LABEL[savedDownloaderType] }} 配置。修改后请先保存。
+          </SettingsHelp>
+        </div>
+      </header>
+      <div class="flex flex-col gap-5">
+        <div v-show="activeTab === 'services'" class="space-y-3 border-b border-border/50 pb-5">
+          <h3 class="flex items-center gap-2 text-sm font-semibold"><Plug class="size-4 text-muted-foreground" aria-hidden="true" />连接测试</h3>
+          <p class="text-xs text-muted-foreground">连接测试使用已保存的配置。修改服务地址或密钥后，请先保存再测试。</p>
           <div class="flex flex-wrap gap-2">
             <Button
-              size="sm"
               variant="outline"
               class="min-w-24"
               type="button"
@@ -1035,33 +1256,33 @@ onUnmounted(() => {
               <Loader v-if="testing.all" class="mr-1 h-3 w-3 animate-spin" />
               {{ testing.all ? '测试中…' : '测试全部' }}
             </Button>
-            <Button size="sm" variant="secondary" type="button" :disabled="testing.tmdb" @click="testTmdb">
+            <Button variant="secondary" type="button" :disabled="testing.tmdb" @click="testTmdb">
               <Loader v-if="testing.tmdb" class="mr-1 h-3 w-3 animate-spin" />
               TMDB
               <CheckCircle v-if="testResults.tmdb === true" class="ml-1 h-3.5 w-3.5 text-green-500" />
               <XCircle v-if="testResults.tmdb === false" class="ml-1 h-3.5 w-3.5 text-red-500" />
             </Button>
-            <Button size="sm" variant="secondary" type="button" :disabled="testing.piratebay" @click="testPirateBay">
+            <Button variant="secondary" type="button" :disabled="testing.piratebay" @click="testPirateBay">
               <Loader v-if="testing.piratebay" class="mr-1 h-3 w-3 animate-spin" />
               海盗湾
               <CheckCircle v-if="testResults.piratebay === true" class="ml-1 h-3.5 w-3.5 text-green-500" />
               <XCircle v-if="testResults.piratebay === false" class="ml-1 h-3.5 w-3.5 text-red-500" />
             </Button>
-            <Button size="sm" variant="secondary" type="button" :disabled="testing.animeGarden" @click="testAnimeGarden">
+            <Button variant="secondary" type="button" :disabled="testing.animeGarden" @click="testAnimeGarden">
               <Loader v-if="testing.animeGarden" class="mr-1 h-3 w-3 animate-spin" />
               动漫花园
               <CheckCircle v-if="testResults.animeGarden === true" class="ml-1 h-3.5 w-3.5 text-green-500" />
               <XCircle v-if="testResults.animeGarden === false" class="ml-1 h-3.5 w-3.5 text-red-500" />
             </Button>
-            <Button size="sm" variant="secondary" type="button" :disabled="testing.assrt" @click="testAssrt">
+            <Button variant="secondary" type="button" :disabled="testing.assrt" @click="testAssrt">
               <Loader v-if="testing.assrt" class="mr-1 h-3 w-3 animate-spin" />
               ASSRT
               <CheckCircle v-if="testResults.assrt === true" class="ml-1 h-3.5 w-3.5 text-green-500" />
               <XCircle v-if="testResults.assrt === false" class="ml-1 h-3.5 w-3.5 text-red-500" />
             </Button>
-            <Button size="sm" variant="secondary" type="button" :disabled="testing.qb" @click="testQb">
+            <Button variant="secondary" type="button" :disabled="testing.qb" @click="testQb">
               <Loader v-if="testing.qb" class="mr-1 h-3 w-3 animate-spin" />
-              qBittorrent
+              下载器
               <CheckCircle v-if="testResults.qb === true" class="ml-1 h-3.5 w-3.5 text-green-500" />
               <XCircle v-if="testResults.qb === false" class="ml-1 h-3.5 w-3.5 text-red-500" />
             </Button>
@@ -1073,286 +1294,322 @@ onUnmounted(() => {
           <p class="text-xs text-muted-foreground">
             用于系统登录认证和 JWT Token 生成，部署前务必修改默认账号与 JWT 密钥。
           </p>
+          <p class="text-xs text-muted-foreground">
+            密钥仅显示配置状态，留空会保留原值。若通过 Docker 环境变量配置安全项，环境变量优先生效。
+          </p>
           <div class="grid gap-4 sm:grid-cols-2">
             <div class="space-y-1">
-              <Label>用户名</Label>
+              <Label><User class="size-4 text-muted-foreground" aria-hidden="true" />用户名</Label>
               <input
                 v-model="securityUsername"
                 autocomplete="username"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
-              <Label>密码</Label>
+              <Label><LockKeyhole class="size-4 text-muted-foreground" aria-hidden="true" />密码</Label>
               <input
                 v-model="securityPassword"
                 type="password"
                 autocomplete="new-password"
                 :placeholder="securityPasswordConfigured ? PLACEHOLDER_CONFIGURED : '请输入登录密码'"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
-              <Label>JWT 密钥</Label>
+              <Label><Key class="size-4 text-muted-foreground" aria-hidden="true" />JWT 密钥</Label>
               <div class="flex gap-2">
                 <input
                   v-model="securitySecretKey"
-                  class="flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9 flex-1"
+                  :placeholder="securitySecretKeyConfigured ? PLACEHOLDER_CONFIGURED : '请输入至少 16 位随机密钥'"
+                  autocomplete="new-password"
                 />
-                <Button size="sm" variant="outline" class="shrink-0" @click="generateSecuritySecretKey">
+                <Button variant="outline" class="shrink-0" @click="generateSecuritySecretKey">
                   <RefreshCw class="w-3.5 h-3.5 mr-1" />随机生成
                 </Button>
               </div>
             </div>
             <div class="space-y-1">
-              <Label>算法</Label>
+              <Label><Braces class="size-4 text-muted-foreground" aria-hidden="true" />算法</Label>
               <input
                 v-model="securityAlgorithm"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
-              <Label>Token 过期时间（分钟）</Label>
+              <Label><Clock class="size-4 text-muted-foreground" aria-hidden="true" />Token 过期时间（分钟）</Label>
               <input
                 v-model.number="securityAccessTokenExpireMinutes"
                 type="number"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                min="1"
+                max="525600"
+                class="form-field h-9"
+              />
+            </div>
+            <div class="space-y-1">
+              <Label><Clock class="size-4 text-muted-foreground" aria-hidden="true" />Refresh Token 过期时间（天）</Label>
+              <input
+                v-model.number="securityRefreshTokenExpireDays"
+                type="number"
+                min="1"
+                max="3650"
+                class="form-field h-9"
               />
             </div>
           </div>
         </div>
 
         <!-- TMDB -->
-        <div v-show="activeTab === 'tmdb'" class="space-y-3">
-          <p class="text-xs text-muted-foreground">
-            用于获取电影 / 电视剧的元数据（海报、简介等），需要先在 TMDB 官网申请 API Key。
-          </p>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div class="space-y-1 sm:col-span-2">
-              <Label>API Key</Label>
-              <div class="flex gap-2">
-                <input
-                  v-model="tmdbApiKey"
-                  :placeholder="tmdbApiKeyConfigured ? PLACEHOLDER_CONFIGURED : '请输入 TMDB API Key'"
-                  class="flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  class="shrink-0"
-                  :disabled="applyingDefaults.tmdb || applyingDefaults.assrt"
-                  @click="applyDefaultTmdbKey"
-                >
-                  {{ applyingDefaults.tmdb ? '应用中…' : '使用项目默认密钥' }}
-                </Button>
+        <div v-show="activeTab === 'tmdb'" class="space-y-4">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <Label for="tmdb-api-key"><Key class="size-4 text-muted-foreground" aria-hidden="true" />API Key</Label>
+                <span v-if="isDefaultTmdbKey" class="text-sm text-muted-foreground">
+                  正在使用项目默认密钥
+                </span>
               </div>
-              <p v-if="isDefaultTmdbKey" class="text-xs text-emerald-500">
-                已使用项目提供的默认密钥，你也可以替换为自己的 API Key
-              </p>
+              <a
+                href="https://www.themoviedb.org/settings/api"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+              >
+                获取 API Key <ArrowUpRight class="size-3.5" aria-hidden="true" />
+              </a>
             </div>
-            <div class="space-y-1">
-              <Label>语言</Label>
-              <input
-                v-model="tmdbLanguage"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+            <div class="flex flex-wrap items-start gap-2 sm:flex-nowrap">
+              <Input
+                id="tmdb-api-key"
+                v-model="tmdbApiKey"
+                :placeholder="tmdbApiKeyConfigured ? PLACEHOLDER_CONFIGURED : undefined"
+                class="sm:flex-1"
               />
-            </div>
-            <div class="space-y-1">
-              <Label>API 域名</Label>
-              <input
-                v-model="tmdbApiDomain"
-                placeholder="api.themoviedb.org"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-            <div class="space-y-1 sm:col-span-2">
-              <Label>图片域名</Label>
-              <input
-                v-model="tmdbImageDomain"
-                placeholder="image.tmdb.org"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-              <p class="text-xs text-muted-foreground">
-                若图片加载缓慢可更换为中转代理地址
-              </p>
+              <Button
+                variant="outline"
+                type="button"
+                :disabled="applyingDefaults.tmdb || applyingDefaults.assrt || loadingConfig || savingConfig"
+                @click="applyDefaultTmdbKey"
+              >
+                {{ applyingDefaults.tmdb ? '应用中…' : '使用项目默认密钥' }}
+              </Button>
             </div>
           </div>
+          <div class="space-y-2 sm:max-w-xs">
+            <Label for="tmdb-language"><Languages class="size-4 text-muted-foreground" aria-hidden="true" />语言</Label>
+            <Input id="tmdb-language" v-model="tmdbLanguage" />
+          </div>
+
+          <Accordion v-model="tmdbAdvancedSection" type="single" collapsible class="border-t border-border/50">
+            <AccordionItem value="domains">
+              <AccordionTrigger class="cursor-pointer py-3">高级设置</AccordionTrigger>
+              <AccordionContent class="pb-0">
+                <div id="tmdb-advanced-fields" class="grid gap-4 sm:grid-cols-2">
+                  <div class="space-y-2">
+                    <Label for="tmdb-api-domain">API 域名</Label>
+                    <Input
+                      id="tmdb-api-domain"
+                      v-model="tmdbApiDomain"
+                      :placeholder="DEFAULT_TMDB_API_DOMAIN"
+                    />
+                  </div>
+                  <div class="space-y-2">
+                    <Label for="tmdb-image-domain">图片域名</Label>
+                    <Input
+                      id="tmdb-image-domain"
+                      v-model="tmdbImageDomain"
+                      :placeholder="DEFAULT_TMDB_IMAGE_DOMAIN"
+                      aria-describedby="tmdb-image-domain-help"
+                    />
+                    <p id="tmdb-image-domain-help" class="text-sm text-muted-foreground">加载慢时可填写图片代理域名</p>
+                  </div>
+                </div>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
         </div>
 
         <!-- 下载器后端 -->
-        <div v-show="activeTab === 'qb'" class="space-y-3">
-          <div class="space-y-3">
-            <div>
-              <Label>下载器类型</Label>
-              <div class="flex flex-wrap gap-2 mt-2">
-                <Button
-                  :variant="downloaderType === 'qbittorrent' ? 'default' : 'outline'"
-                  size="sm"
-                  @click="downloaderType = 'qbittorrent'"
-                >
-                  qBittorrent
-                </Button>
-                <Button
-                  :variant="downloaderType === 'transmission' ? 'default' : 'outline'"
-                  size="sm"
-                  @click="downloaderType = 'transmission'"
-                >
-                  Transmission
-                </Button>
-                <Button
-                  :variant="downloaderType === 'aria2' ? 'default' : 'outline'"
-                  size="sm"
-                  @click="downloaderType = 'aria2'"
-                >
-                  Aria2
-                </Button>
-              </div>
-              <p class="text-xs text-muted-foreground mt-2">
-                选择后保存配置即可切换后端。切换后请确保下方连接信息与实际的下载器保持一致。
-              </p>
-            </div>
-          </div>
+        <div v-show="activeTab === 'qb'" class="space-y-5">
+          <RadioGroup v-model="downloaderType" aria-label="下载器类型" class="grid-cols-1 gap-2 sm:grid-cols-3">
+            <RadioGroupItem
+              v-for="(label, type) in DOWNLOADER_LABEL"
+              :key="type"
+              :value="type"
+              variant="card"
+            >
+              <DownloaderLogo :downloader="type" />
+              <span class="min-w-0 truncate">{{ label }}</span>
+            </RadioGroupItem>
+          </RadioGroup>
 
-          <!-- qBittorrent -->
-          <div v-if="downloaderType === 'qbittorrent'" class="space-y-3">
-          <p class="text-xs text-muted-foreground">
-            用于管理种子下载任务，请确保已开启 qBittorrent WebUI，并与下面的下载 / 归档路径保持一致。
-          </p>
-          <div class="grid gap-4 sm:grid-cols-2">
+          <template v-if="downloaderType === 'qbittorrent'">
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="space-y-1 sm:col-span-2">
+                <div class="flex items-center gap-0.5">
+                  <Label for="qb-host"><Globe class="size-4 text-muted-foreground" aria-hidden="true" />WebUI 地址</Label>
+                  <SettingsHelp label="WebUI 地址说明">
+                    在 qBittorrent 中启用 WebUI，填写它的访问地址，例如 http://localhost:8080。
+                  </SettingsHelp>
+                </div>
+                <input id="qb-host" v-model="qbHost" class="form-field h-9" />
+              </div>
+              <div class="space-y-2">
+                <Label for="qb-username"><User class="size-4 text-muted-foreground" aria-hidden="true" />用户名</Label>
+                <input id="qb-username" v-model="qbUsername" autocomplete="off" class="form-field h-9" />
+              </div>
+              <div class="space-y-2">
+                <Label for="qb-password"><LockKeyhole class="size-4 text-muted-foreground" aria-hidden="true" />密码</Label>
+                <input
+                  id="qb-password"
+                  v-model="qbPassword"
+                  type="password"
+                  autocomplete="off"
+                  :placeholder="qbPasswordConfigured ? PLACEHOLDER_CONFIGURED : undefined"
+                  class="form-field h-9"
+                />
+              </div>
+            </div>
+
+            <Accordion type="multiple" class="border-t border-border/50">
+              <AccordionItem value="api-key" class="border-border/50">
+                <AccordionTrigger class="cursor-pointer items-center py-3">
+                  <span class="inline-flex items-center gap-2">
+                    <Key class="size-4 text-muted-foreground" aria-hidden="true" />
+                    API Key
+                    <template v-if="qbApiKeyConfigured">
+                      <CheckCircle class="size-4 text-primary" aria-hidden="true" />
+                      <span class="sr-only">已配置</span>
+                    </template>
+                  </span>
+                </AccordionTrigger>
+                <AccordionContent>
+                  <div class="flex items-center gap-2">
+                    <input
+                      v-model="qbApiKey"
+                      type="password"
+                      autocomplete="off"
+                      aria-label="qBittorrent API Key"
+                      :placeholder="qbApiKeyConfigured ? PLACEHOLDER_CONFIGURED : 'qbt_…'"
+                      class="form-field h-9 flex-1"
+                    />
+                    <SettingsHelp label="API Key 说明">
+                      qBittorrent 5.2.0 起支持使用 API Key 登录。填写后可省略用户名和密码。
+                    </SettingsHelp>
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="file-handling" class="border-border/50">
+                <AccordionTrigger class="cursor-pointer items-center py-3">
+                  <span class="inline-flex items-center gap-2">
+                    <FolderInput class="size-4 text-muted-foreground" aria-hidden="true" />
+                    文件归档
+                  </span>
+                </AccordionTrigger>
+                <AccordionContent class="space-y-1">
+                  <div class="flex min-h-9 items-center gap-2">
+                    <Checkbox id="qb-copy" v-model="qbUseCopy" />
+                    <Label for="qb-copy" class="cursor-pointer">复制单文件</Label>
+                    <SettingsHelp label="复制单文件说明">
+                      单文件复制到归档路径。多文件任务仍由 qBittorrent 移动整个文件夹。
+                    </SettingsHelp>
+                  </div>
+                  <div class="flex min-h-9 items-center gap-2">
+                    <Checkbox id="qb-delete-after-copy" v-model="qbCopyDeleteOnComplete" />
+                    <Label for="qb-delete-after-copy" class="cursor-pointer gap-2 leading-snug">
+                      <TriangleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+                      复制后删除源任务和源文件
+                    </Label>
+                    <SettingsHelp label="复制后删除说明">仅在开启复制单文件且复制成功后生效。</SettingsHelp>
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="seeding" class="border-border/50">
+                <AccordionTrigger class="cursor-pointer items-center py-3">
+                  <span class="inline-flex items-center gap-2">
+                    <Repeat2 class="size-4 text-muted-foreground" aria-hidden="true" />
+                    做种与清理
+                  </span>
+                </AccordionTrigger>
+                <AccordionContent class="space-y-2">
+                  <div class="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
+                    <Label for="qb-seeding-ratio">做种分享率上限</Label>
+                    <input
+                      id="qb-seeding-ratio"
+                      v-model.number="qbSeedingLimitRatio"
+                      type="number"
+                      step="0.1"
+                      class="form-field h-9 w-28"
+                    />
+                  </div>
+                  <div class="flex min-h-9 items-center gap-2">
+                    <Checkbox id="qb-delete-at-ratio" v-model="qbSeedingDeleteOnRatioReached" />
+                    <Label for="qb-delete-at-ratio" class="cursor-pointer">到达上限后删除任务</Label>
+                  </div>
+                  <div class="flex min-h-9 items-center gap-2">
+                    <Checkbox id="qb-delete-files" v-model="qbSeedingDeleteFiles" />
+                    <Label for="qb-delete-files" class="cursor-pointer gap-2 leading-snug">
+                      <TriangleAlert class="size-4 shrink-0 text-destructive" aria-hidden="true" />
+                      删除任务时同时删除本地临时文件
+                    </Label>
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          </template>
+
+          <div v-else-if="downloaderType === 'transmission'" class="grid gap-4 sm:grid-cols-2">
             <div class="space-y-1 sm:col-span-2">
-              <Label>WebUI 地址</Label>
-              <input
-                v-model="qbHost"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+              <div class="flex items-center gap-0.5">
+                <Label for="transmission-host">RPC 地址</Label>
+                <SettingsHelp label="Transmission RPC 说明">
+                  在 Transmission 中启用 Web/RPC，并填写对应的地址和认证信息。默认端口为 9091。
+                </SettingsHelp>
+              </div>
+              <input id="transmission-host" v-model="tmHost" placeholder="http://localhost:9091" class="form-field h-9" />
             </div>
-            <div class="space-y-1">
-              <Label>用户名</Label>
-              <input
-                v-model="qbUsername"
-                autocomplete="off"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+            <div class="space-y-2">
+              <Label for="transmission-username">用户名</Label>
+              <input id="transmission-username" v-model="tmUsername" autocomplete="off" class="form-field h-9" />
             </div>
-            <div class="space-y-1">
-              <Label>密码</Label>
+            <div class="space-y-2">
+              <Label for="transmission-password">密码</Label>
               <input
-                v-model="qbPassword"
+                id="transmission-password"
+                v-model="tmPassword"
                 type="password"
                 autocomplete="off"
-                :placeholder="qbPasswordConfigured ? PLACEHOLDER_CONFIGURED : '请输入 WebUI 密码'"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                :placeholder="tmPasswordConfigured ? PLACEHOLDER_CONFIGURED : undefined"
+                class="form-field h-9"
               />
-            </div>
-            <div class="space-y-1">
-              <Label>API Key（5.2.0+ 可选，填写后无需用户名密码）</Label>
-              <input
-                v-model="qbApiKey"
-                type="password"
-                autocomplete="off"
-                :placeholder="qbApiKeyConfigured ? PLACEHOLDER_CONFIGURED : 'qbt_xxxxxxxxxxxxxxxxxxxxxxxxxxxx'"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-            <div class="space-y-1">
-              <Label>单文件使用复制（use_copy）</Label>
-              <div class="flex items-center gap-2">
-                <Checkbox v-model="qbUseCopy" />
-                <span class="text-xs text-muted-foreground">单文件由程序复制到目标路径，多文件仍由 qB 移动整文件夹。</span>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <Label>复制完成后删除源任务（copy_delete_on_complete）</Label>
-              <div class="flex items-center gap-2">
-                <Checkbox v-model="qbCopyDeleteOnComplete" />
-                <span class="text-xs text-muted-foreground">仅在使用复制模式时生效，复制成功后自动删除 qB 任务与源文件。</span>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <Label>做种分享率限制（limit_ratio）</Label>
-              <input
-                v-model.number="qbSeedingLimitRatio"
-                type="number"
-                step="0.1"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-            <div class="space-y-1">
-              <Label>达到分享率后删除任务（delete_on_ratio_reached）</Label>
-              <div class="flex items-center gap-2">
-                <Checkbox v-model="qbSeedingDeleteOnRatioReached" />
-                <span class="text-xs text-muted-foreground">达到上面的分享率阈值后，自动删除对应任务。</span>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <Label>删除任务时同时删除文件（delete_files）</Label>
-              <div class="flex items-center gap-2">
-                <Checkbox v-model="qbSeedingDeleteFiles" />
-                <span class="text-xs text-muted-foreground">开启后删除任务会连同本地临时文件一起清理，请谨慎开启。</span>
-              </div>
-            </div>
-          </div>
-          </div>
-
-          <!-- Transmission -->
-          <div v-else-if="downloaderType === 'transmission'" class="space-y-3">
-            <p class="text-xs text-muted-foreground">
-              Transmission 通过 RPC 接口管理下载任务，请确保已开启 Transmission Web（默认 9091 端口）并配置 RPC 认证。
-            </p>
-            <div class="grid gap-4 sm:grid-cols-2">
-              <div class="space-y-1 sm:col-span-2">
-                <Label>RPC 地址</Label>
-                <input
-                  v-model="tmHost"
-                  placeholder="http://localhost:9091"
-                  class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-              <div class="space-y-1">
-                <Label>用户名</Label>
-                <input
-                  v-model="tmUsername"
-                  autocomplete="off"
-                  class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-              <div class="space-y-1">
-                <Label>密码</Label>
-                <input
-                  v-model="tmPassword"
-                  type="password"
-                  autocomplete="off"
-                  :placeholder="tmPasswordConfigured ? PLACEHOLDER_CONFIGURED : '请输入 RPC 密码'"
-                  class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
             </div>
           </div>
 
-          <!-- Aria2 -->
-          <div v-else-if="downloaderType === 'aria2'" class="space-y-3">
-            <p class="text-xs text-muted-foreground">
-              Aria2 通过 JSON-RPC 接口管理下载任务。注意：Aria2 不支持种子内重命名与移动归档，将降级为复制模式。
-            </p>
-            <div class="grid gap-4 sm:grid-cols-2">
-              <div class="space-y-1 sm:col-span-2">
-                <Label>RPC 地址</Label>
-                <input
-                  v-model="aria2Host"
-                  placeholder="http://localhost:6800"
-                  class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-              <div class="space-y-1 sm:col-span-2">
-                <Label>RPC Secret</Label>
-                <input
-                  v-model="aria2Secret"
-                  type="password"
-                  autocomplete="off"
-                  :placeholder="aria2SecretConfigured ? PLACEHOLDER_CONFIGURED : 'rpc-secret'"
-                  class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
+          <div v-else class="space-y-4">
+            <div class="space-y-2">
+              <Label for="aria2-host">RPC 地址</Label>
+              <input id="aria2-host" v-model="aria2Host" placeholder="http://localhost:6800" class="form-field h-9" />
+            </div>
+            <div class="space-y-2">
+              <Label for="aria2-secret">RPC Secret</Label>
+              <input
+                id="aria2-secret"
+                v-model="aria2Secret"
+                type="password"
+                autocomplete="off"
+                :placeholder="aria2SecretConfigured ? PLACEHOLDER_CONFIGURED : undefined"
+                class="form-field h-9"
+              />
+            </div>
+            <div class="flex items-center gap-1 text-sm text-muted-foreground">
+              <Copy class="size-4" aria-hidden="true" />
+              归档使用复制模式
+              <SettingsHelp label="Aria2 归档说明">
+                Aria2 不支持种子内重命名与移动归档，文件将复制到归档路径。
+              </SettingsHelp>
             </div>
           </div>
         </div>
@@ -1367,21 +1624,21 @@ onUnmounted(() => {
               <Label>PirateBay URL</Label>
               <input
                 v-model="piratebayUrl"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
               <Label>PirateBay 查询参数</Label>
               <input
                 v-model="piratebayParams"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
               <Label>Anime Garden URL</Label>
               <input
                 v-model="animeGardenUrl"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
@@ -1389,7 +1646,7 @@ onUnmounted(() => {
               <input
                 v-model.number="animeGardenPageSize"
                 type="number"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
@@ -1397,7 +1654,7 @@ onUnmounted(() => {
               <input
                 v-model="bangumiApiUrl"
                 placeholder="https://api.bgm.tv"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
               <p class="text-xs text-muted-foreground">
                 番剧「本周新番」周历数据来源（bgm.tv），公开接口无需 Token，通常保持默认即可。
@@ -1409,10 +1666,9 @@ onUnmounted(() => {
                 <input
                   v-model="assrtToken"
                   :placeholder="assrtTokenConfigured ? PLACEHOLDER_CONFIGURED : '请输入 ASSRT Token'"
-                  class="flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9 flex-1"
                 />
                 <Button
-                  size="sm"
                   variant="outline"
                   class="shrink-0"
                   :disabled="applyingDefaults.assrt || applyingDefaults.tmdb"
@@ -1429,7 +1685,7 @@ onUnmounted(() => {
               <Label>ASSRT Base URL</Label>
               <input
                 v-model="assrtBaseUrl"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
               <p class="text-xs text-muted-foreground">
                 若默认地址访问失败可更换为
@@ -1441,6 +1697,7 @@ onUnmounted(() => {
 
         <!-- 路径与数据库 -->
         <div v-show="activeTab === 'paths'" class="space-y-3">
+          <p class="text-xs text-muted-foreground">设置页保存的是配置文件值。若部署时使用对应的 ZONGZI_* 环境变量，运行时会优先采用环境变量。</p>
           <p class="text-xs text-muted-foreground">
             下载 / 归档根路径及各分类的具体目录，注意与实际挂载路径、NAS 路径保持一致，避免文件找不到。
             根路径是用于qBittorrent挂在目前前面补全，比如你qBittorrent挂载了/video但是本项目挂载了D:/docker/video那么就填D:/docker，如果一致就不用填留空
@@ -1456,87 +1713,87 @@ onUnmounted(() => {
           </p>
           <div class="grid gap-3 sm:grid-cols-2">
             <div class="space-y-1 sm:col-span-2">
-              <Label>下载根路径（download_root_path）</Label>
+              <Label><FolderDown class="size-4 text-muted-foreground" aria-hidden="true" />下载根路径</Label>
               <input
                 v-model="pathsDownloadRootPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
-              <Label>归档根路径（target_root_path）</Label>
+              <Label><FolderInput class="size-4 text-muted-foreground" aria-hidden="true" />归档根路径</Label>
               <input
                 v-model="pathsTargetRootPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1 sm:col-span-2">
-              <Label>回退根路径（root_path）</Label>
+              <Label><Folder class="size-4 text-muted-foreground" aria-hidden="true" />回退根路径</Label>
               <input
                 v-model="pathsRootPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>默认下载路径</Label>
               <input
                 v-model="pathsDefaultDownloadPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>电影下载路径</Label>
               <input
                 v-model="pathsMovieDownloadPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>剧集下载路径</Label>
               <input
                 v-model="pathsTvDownloadPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>番剧下载路径</Label>
               <input
                 v-model="pathsAnimeDownloadPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>临时下载路径</Label>
               <input
                 v-model="pathsTempDownloadPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>默认归档路径</Label>
               <input
                 v-model="pathsDefaultTargetPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>电影归档路径</Label>
               <input
                 v-model="pathsMovieTargetPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>剧集归档路径</Label>
               <input
                 v-model="pathsTvTargetPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
               <Label>番剧归档路径</Label>
               <input
                 v-model="pathsAnimeTargetPath"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
           </div>
@@ -1563,32 +1820,33 @@ onUnmounted(() => {
           </div>
           <div class="space-y-4">
             <div class="space-y-1">
-              <Label>电影模板</Label>
+              <Label><Film class="size-4 text-muted-foreground" aria-hidden="true" />电影模板</Label>
               <input
                 v-model="smartRenameMovie"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9 font-mono"
                 :placeholder="DEFAULT_RENAME_TEMPLATES.movie"
               />
               <p class="text-[11px] font-mono text-muted-foreground break-all">预览：{{ renamePreviewMovie }}</p>
             </div>
             <div class="space-y-1">
-              <Label>剧集模板</Label>
+              <Label><Tv class="size-4 text-muted-foreground" aria-hidden="true" />剧集模板</Label>
               <input
                 v-model="smartRenameTv"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9 font-mono"
                 :placeholder="DEFAULT_RENAME_TEMPLATES.tv"
               />
               <p class="text-[11px] font-mono text-muted-foreground break-all">预览：{{ renamePreviewTv }}</p>
             </div>
             <div class="space-y-1">
-              <Label>番剧模板</Label>
+              <Label><Clapperboard class="size-4 text-muted-foreground" aria-hidden="true" />番剧模板</Label>
               <input
                 v-model="smartRenameAnime"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9 font-mono"
                 :placeholder="DEFAULT_RENAME_TEMPLATES.anime"
               />
               <p class="text-[11px] font-mono text-muted-foreground break-all">预览：{{ renamePreviewAnime }}</p>
             </div>
+            <p v-if="invalidRenameTemplates.length" class="text-xs text-destructive" role="alert">{{ invalidRenameTemplates.join('；') }}</p>
           </div>
           <div class="border-t border-border pt-4 space-y-3">
             <div>
@@ -1602,35 +1860,35 @@ onUnmounted(() => {
                 <Label class="text-xs">{name} 资源名</Label>
                 <input
                   v-model="renamePreviewName"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9"
                 />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">{year} 年份</Label>
                 <input
                   v-model="renamePreviewYear"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9"
                 />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">{season} 季数 → {ss}</Label>
                 <input
                   v-model="renamePreviewSeason"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9"
                 />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">{episode} 集数 → {ee}</Label>
                 <input
                   v-model="renamePreviewEpisode"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9"
                 />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">{extra} 额外标记</Label>
                 <input
                   v-model="renamePreviewExtra"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9 font-mono"
                   placeholder=" - PV"
                 />
               </div>
@@ -1638,7 +1896,7 @@ onUnmounted(() => {
                 <Label class="text-xs">{sub_suffix} 字幕后缀</Label>
                 <input
                   v-model="renamePreviewSubSuffix"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9 font-mono"
                   placeholder=" - CHT"
                 />
               </div>
@@ -1646,7 +1904,7 @@ onUnmounted(() => {
                 <Label class="text-xs">{ext} 扩展名</Label>
                 <input
                   v-model="renamePreviewExt"
-                  class="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                  class="form-field h-9 font-mono"
                   placeholder=".mkv"
                 />
               </div>
@@ -1661,22 +1919,26 @@ onUnmounted(() => {
           </p>
           <textarea
             v-model="trackersText"
-            class="w-full min-h-[160px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+            class="form-field min-h-40 py-2 font-mono"
             spellcheck="false"
             placeholder="udp://tracker.opentrackr.org:1337/announce"
           />
+          <p v-if="invalidTrackerLines.length" class="text-xs text-destructive" role="alert">请检查第 {{ invalidTrackerLines.map(item => item.line).join('、') }} 行。地址需以 udp://、http:// 或 https:// 开头。</p>
         </div>
 
-        <!-- 保存按钮（放在最下方） -->
-        <div class="pt-4 flex justify-center gap-2">
-          <Button size="sm" variant="outline" class="min-w-24" :disabled="loadingConfig" @click="loadConfig">
-            {{ loadingConfig ? '加载中…' : '重新加载' }}
-          </Button>
-          <Button size="sm" class="min-w-24 border border-transparent" :disabled="savingConfig || loadingConfig" @click="saveConfig">
-            {{ savingConfig ? '保存中…' : '保存配置' }}
-          </Button>
-        </div>
       </div>
+      <footer class="grid grid-cols-2 gap-2 border-t border-border/50 pt-4 sm:flex sm:justify-end">
+        <span v-if="hasUnsavedConfig" class="col-span-2 self-center text-xs text-amber-600 sm:mr-auto">有未保存的修改</span>
+        <Button type="button" variant="outline" class="min-w-0 max-sm:h-11 sm:min-w-24" :disabled="loadingConfig || savingConfig" @click="loadConfig">
+          <RefreshCw :class="{ 'animate-spin': loadingConfig }" aria-hidden="true" />
+          {{ loadingConfig ? '加载中…' : '重新加载' }}
+        </Button>
+        <Button type="button" class="min-w-0 max-sm:h-11 sm:min-w-24" :disabled="savingConfig || loadingConfig" @click="saveConfig">
+          <Loader v-if="savingConfig" class="animate-spin" aria-hidden="true" />
+          <Save v-else aria-hidden="true" />
+          {{ savingConfig ? '保存中…' : '保存配置' }}
+        </Button>
+      </footer>
     </section>
     </div>
 
@@ -1699,7 +1961,7 @@ onUnmounted(() => {
               <input
                 v-model="newTokenName"
                 placeholder="例如：MCP"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
             <div class="space-y-1">
@@ -1707,7 +1969,7 @@ onUnmounted(() => {
               <div class="relative" ref="scopeMenuRef">
                 <button
                   type="button"
-                  class="flex h-[34px] w-full items-center justify-between rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  class="form-field h-9 flex items-center justify-between hover:bg-accent/50"
                   @click="isScopeMenuOpen = !isScopeMenuOpen"
                 >
                   <span>{{ selectedScopeLabel }}</span>
@@ -1715,7 +1977,7 @@ onUnmounted(() => {
                 </button>
                 <div
                   v-if="isScopeMenuOpen"
-                  class="absolute left-0 top-full mt-1 z-50 w-full min-w-[14rem] rounded-md border border-border bg-popover text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95"
+                  class="absolute left-0 top-full mt-1 z-50 w-full min-w-[14rem] rounded-md border border-border bg-popover text-popover-foreground shadow-overlay animate-in fade-in-0 zoom-in-95"
                 >
                   <div class="p-1">
                     <button
@@ -1742,11 +2004,11 @@ onUnmounted(() => {
                 min="1"
                 max="3650"
                 placeholder="留空则永不过期"
-                class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                class="form-field h-9"
               />
             </div>
           </div>
-          <Button size="sm" :disabled="creating || !newTokenName.trim()" @click="handleCreateToken">
+          <Button :disabled="creating || !newTokenName.trim()" @click="handleCreateToken">
             <Key v-if="!creating" class="mr-1 h-3.5 w-3.5" />
             <Loader v-if="creating" class="mr-1 h-3.5 w-3.5 animate-spin" />
             {{ creating ? '创建中…' : '创建 MCP 令牌' }}
@@ -1855,28 +2117,34 @@ onUnmounted(() => {
         <div class="flex items-center gap-3 flex-wrap">
           <span>
             当前版本：
-            <code class="rounded bg-muted px-1.5 py-0.5 text-xs">{{ currentVersion }}</code>
+            <code class="rounded bg-muted px-1.5 py-0.5 text-xs">{{ serverVersion }}</code>
           </span>
-          <Button size="sm" variant="outline" :disabled="checkingUpdate" @click="checkUpdate">
+          <Button variant="outline" :disabled="checkingUpdate" @click="checkUpdate">
             <Loader v-if="checkingUpdate" class="mr-1 h-3 w-3 animate-spin" />
             <RefreshCw v-else class="mr-1 h-3 w-3" />
             {{ checkingUpdate ? '检测中…' : '检查更新' }}
           </Button>
         </div>
-        <div v-if="updateChecked && latestVersion" class="flex items-center gap-2">
+        <div v-if="updateChecked && latestVersion" class="flex flex-wrap items-center gap-2">
           <template v-if="hasUpdate">
             <ArrowUpCircle class="h-4 w-4 shrink-0 text-orange-500" />
-            <span class="text-orange-500">
-              发现新版本 <code class="rounded bg-muted px-1 py-0.5 text-xs">{{ latestVersion }}</code>，请前往
-              <a href="https://github.com/PolarWS/ZongziBay/releases" target="_blank" class="text-primary underline">GitHub Releases</a>
-              下载更新。
-            </span>
+            <span class="text-orange-500">发现新版本 <code class="rounded bg-muted px-1 py-0.5 text-xs">{{ latestVersion }}</code></span>
+            <Button :disabled="installingUpdate || ['downloading', 'verifying', 'extracting', 'restarting'].includes(updateStatus?.phase)" @click="installUpdate">
+              <Download v-if="!installingUpdate && updateStatus?.phase !== 'downloading'" class="mr-1 h-3 w-3" />
+              <Loader v-else class="mr-1 h-3 w-3 animate-spin" />
+              {{ updateStatus?.phase === 'downloading' ? `下载中 ${updateStatus.total_bytes ? Math.round(updateStatus.downloaded_bytes / updateStatus.total_bytes * 100) : 0}%` : installingUpdate ? '更新中…' : '下载并安装更新' }}
+            </Button>
           </template>
           <template v-else>
             <CheckCircle class="h-4 w-4 shrink-0 text-green-500" />
             <span class="text-green-500">已是最新版本</span>
           </template>
         </div>
+        <p v-if="updateStatus?.message" class="text-xs text-muted-foreground">{{ updateStatus.message }}</p>
+        <div v-if="updateStatus?.phase === 'downloading'" class="h-1.5 overflow-hidden rounded-full bg-muted">
+          <div class="h-full bg-primary transition-[width]" :style="{ width: `${updateStatus.total_bytes ? Math.min(100, updateStatus.downloaded_bytes / updateStatus.total_bytes * 100) : 8}%` }" />
+        </div>
+        <p v-if="updateStatus?.phase === 'error'" class="text-xs text-destructive">{{ updateStatus.message }}</p>
       </div>
     </section>
       </div>

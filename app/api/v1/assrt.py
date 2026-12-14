@@ -15,7 +15,7 @@ from app.schemas.assrt import (
     AssrtSearchResponse,
     AssrtSubDetail,
 )
-from app.schemas.base import BaseResponse
+from app.schemas.base import BaseResponse, BusinessException
 from app.schemas.notification import NotificationType
 from app.services.assrt_service import assrt_service
 
@@ -105,7 +105,10 @@ def _run_fill_downloads_in_background(task_id: int, sub_id: int, item_tuples: li
     try:
         assrt_service.fill_subtitle_downloads_and_start_moving(task_id, sub_id, item_tuples)
     except Exception as e:
-        logger.exception("字幕后台下载/回填失败 task_id=%s sub_id=%s: %s", task_id, sub_id, e)
+        if isinstance(e, BusinessException):
+            logger.error("字幕后台下载失败 task_id=%s sub_id=%s code=%s", task_id, sub_id, e.code)
+        else:
+            logger.exception("字幕后台下载或回填失败 task_id=%s sub_id=%s", task_id, sub_id)
         err_msg = getattr(e, "message", None) or str(e)
         try:
             db.update_download_task_name_and_status(

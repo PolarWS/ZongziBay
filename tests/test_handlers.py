@@ -4,9 +4,11 @@
 使用 mock Request 测试处理器返回值
 """
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -22,8 +24,9 @@ from app.schemas.base import BaseResponse, BusinessException, ErrorCode
 
 @pytest.fixture
 def mock_request():
-    """构造 mock Request（处理器中仅用于日志，不直接访问 request 属性）"""
+    """构造带 ASGI 请求上下文的 mock Request。"""
     req = MagicMock(spec=Request)
+    req.scope = {"method": "GET"}
     return req
 
 
@@ -148,6 +151,22 @@ class TestGlobalExceptionHandler:
         resp = await global_exception_handler(mock_request, exc)
         body = _json_body(resp)
         assert body["code"] == 50000
+
+    @pytest.mark.asyncio
+    async def test_upstream_error_logs_route_and_status_without_url(self, mock_request, caplog):
+        mock_request.scope["route"] = SimpleNamespace(path="/api/v1/example/{item_id}")
+        upstream = requests.Response()
+        upstream.status_code = 429
+        upstream.url = "https://example.com/?api_key=test-secret"
+
+        with pytest.raises(requests.HTTPError) as error:
+            upstream.raise_for_status()
+        response = await global_exception_handler(mock_request, error.value)
+
+        assert _json_body(response)["code"] == 50000
+        assert "method=GET route=/api/v1/example/{item_id}" in caplog.text
+        assert "HTTP 429" in caplog.text
+        assert "test-secret" not in caplog.text
 
 
 def _json_body(resp) -> dict:

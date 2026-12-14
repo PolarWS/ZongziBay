@@ -91,7 +91,7 @@ class BangumiService:
                     "name_cn": it.get("name_cn"),
                     "air_date": it.get("air_date"),
                     "air_weekday": it.get("air_weekday"),
-                    # 列表用 large：common 在高分屏海报卡上偏糊；滚动卡顿已靠前端其它优化缓解
+                    # large 是周历海报的缩略图来源，也是缩略图加载失败时的回退地址。
                     "image": self._pick_image(it.get("images") or {}, prefer="large"),
                     "score": rating.get("score"),
                     "rating_total": rating.get("total"),

@@ -16,8 +16,19 @@ from app.services.assrt_service import assrt_service
 from app.services.magnet_service import magnet_service
 from app.services.task_service import task_service
 from app.services.tmdb_service import tmdb_service
+from app.services.update_service import update_service
 
 router = APIRouter()
+
+
+@router.get("/updates", summary="获取 GitHub 应用更新状态")
+async def get_update_status():
+    return {"code": 200, "message": "ok", "data": update_service.status()}
+
+
+@router.post("/updates", summary="下载并安装 GitHub 应用更新")
+async def start_update():
+    return {"code": 200, "message": "ok", "data": update_service.start()}
 logger = logging.getLogger(__name__)
 
 # 项目默认密钥（供未自行申请 API 密钥的用户使用，仅存于服务端）
@@ -65,6 +76,8 @@ def _mask_sensitive_keys(cfg: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(security, dict):
         if security.get("password"):
             security["password"] = _MASKED_PLACEHOLDER
+        if security.get("secret_key"):
+            security["secret_key"] = _MASKED_PLACEHOLDER
     return cfg
 
 
@@ -128,10 +141,16 @@ def _restore_masked_keys(body: Dict[str, Any]) -> Dict[str, Any]:
 
     # 登录密码脱敏恢复 — 前端看不到真实值，按 tb"****"原样提交，需用已有哈希恢复
     sec = body.get("security")
-    if isinstance(sec, dict) and sec.get("password") == _MASKED_PLACEHOLDER:
-        old = (existing.get("security") or {}).get("password") or ""
-        if old and old != _MASKED_PLACEHOLDER:
-            sec["password"] = old
+    if isinstance(sec, dict):
+        existing_security = existing.get("security") or {}
+        if sec.get("password") == _MASKED_PLACEHOLDER:
+            old_password = existing_security.get("password") or ""
+            if old_password and old_password != _MASKED_PLACEHOLDER:
+                sec["password"] = old_password
+        if sec.get("secret_key") == _MASKED_PLACEHOLDER:
+            old_secret_key = existing_security.get("secret_key") or ""
+            if old_secret_key and old_secret_key != _MASKED_PLACEHOLDER:
+                sec["secret_key"] = old_secret_key
 
     return body
 
@@ -165,6 +184,20 @@ async def save_config(body: Dict[str, Any] = Body(..., embed=False)):
                 raise HTTPException(status_code=400, detail="JWT 密钥不能为空或使用默认值，请设置一个安全密钥")
             if len(secret_key) < 16:
                 raise HTTPException(status_code=400, detail="JWT 密钥长度至少 16 个字符，请重新生成")
+        access_expiry = security.get("access_token_expire_minutes")
+        if access_expiry is not None and (
+            not isinstance(access_expiry, int)
+            or isinstance(access_expiry, bool)
+            or not 1 <= access_expiry <= 525600
+        ):
+            raise HTTPException(status_code=400, detail="Access Token 过期时间须为 1 至 525600 分钟")
+        refresh_expiry = security.get("refresh_token_expire_days")
+        if refresh_expiry is not None and (
+            not isinstance(refresh_expiry, int)
+            or isinstance(refresh_expiry, bool)
+            or not 1 <= refresh_expiry <= 3650
+        ):
+            raise HTTPException(status_code=400, detail="Refresh Token 过期时间须为 1 至 3650 天")
         # 清理 TMDB 域名：去掉多余的 https:// 前缀
         tmdb = safe_body.get("tmdb")
         if isinstance(tmdb, dict):
@@ -178,11 +211,12 @@ async def save_config(body: Dict[str, Any] = Body(..., embed=False)):
         assrt_service.reload_config()
         magnet_service.reload_config()
         task_service.reload_config()
+        logger.info("系统配置已保存并生效")
         return BaseResponse.success(message="配置已保存")
     except HTTPException:
         raise
     except Exception:
-        logger.error(f"保存配置失败", exc_info=True)
+        logger.exception("保存或应用系统配置失败")
         raise HTTPException(status_code=500, detail="保存配置失败，请稍后重试")
 
 
@@ -195,11 +229,12 @@ async def apply_default_tmdb_key():
         cfg["tmdb"]["api_key"] = _DEFAULT_TMDB_API_KEY
         config.save_file_config(cfg)
         tmdb_service.reload_config()
+        logger.info("已应用 TMDB 默认密钥")
         return BaseResponse.success(message="TMDB 默认密钥已应用")
     except HTTPException:
         raise
     except Exception:
-        logger.error("应用 TMDB 默认密钥失败", exc_info=True)
+        logger.exception("应用 TMDB 默认密钥失败")
         raise HTTPException(status_code=500, detail="操作失败，请稍后重试")
 
 
@@ -212,11 +247,12 @@ async def apply_default_assrt_key():
         cfg["subtitle"]["assrt"]["token"] = _DEFAULT_ASSRT_TOKEN
         config.save_file_config(cfg)
         assrt_service.reload_config()
+        logger.info("已应用 ASSRT 默认密钥")
         return BaseResponse.success(message="ASSRT 默认密钥已应用")
     except HTTPException:
         raise
     except Exception:
-        logger.error("应用 ASSRT 默认密钥失败", exc_info=True)
+        logger.exception("应用 ASSRT 默认密钥失败")
         raise HTTPException(status_code=500, detail="操作失败，请稍后重试")
 
 
@@ -734,11 +770,12 @@ async def setup_system(body: Dict[str, Any] = Body(..., embed=False)):
         magnet_service.reload_config()
         task_service.reload_config()
 
+        logger.info("系统初始化完成")
         return BaseResponse.success(message="系统初始化完成，请使用设置的用户名和密码登录")
     except HTTPException:
         raise
     except Exception:
-        logger.error(f"系统初始化失败", exc_info=True)
+        logger.exception("系统初始化失败")
         raise HTTPException(status_code=500, detail="初始化失败，请稍后重试")
 
 
@@ -766,5 +803,5 @@ async def save_preferences(body: Dict[str, Any] = Body(..., embed=False)):
     except HTTPException:
         raise
     except Exception:
-        logger.error(f"保存偏好失败", exc_info=True)
+        logger.exception("保存偏好失败")
         raise HTTPException(status_code=500, detail="保存偏好失败，请稍后重试")
