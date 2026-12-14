@@ -1,5 +1,6 @@
 import logging
 
+import requests
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -7,9 +8,19 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.core.logging_config import exception_summary
 from app.schemas.base import BaseResponse, BusinessException, ErrorCode
 
 logger = logging.getLogger(__name__)
+
+
+def _log_internal_error(scope: Scope, exc: Exception) -> None:
+    method = scope.get("method")
+    route = getattr(scope.get("route"), "path", "<未匹配路由>")
+    if isinstance(exc, requests.RequestException):
+        logger.error("上游请求失败 method=%s route=%s error=%s", method, route, exception_summary(exc))
+    else:
+        logger.error("服务器内部错误 method=%s route=%s", method, route, exc_info=exc)
 
 
 async def business_exception_handler(request: Request, exc: BusinessException):
@@ -41,7 +52,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 
 async def global_exception_handler(request: Request, exc: Exception):
     """全局兜底：捕获未处理异常，记录日志并返回 500"""
-    logger.error(f"服务器内部错误: {exc}", exc_info=True)
+    _log_internal_error(request.scope, exc)
     return JSONResponse(
         status_code=200,
         content=jsonable_encoder(BaseResponse.fail(code=ErrorCode.SYSTEM_ERROR.code, message="服务器内部错误"))
@@ -90,7 +101,7 @@ class CatchAllExceptionMiddleware:
                 # 包装 SSE 长连接/202 空响应时的 AssertionError）交给外层记录即可，
                 # 这里不再重复打一条 ERROR 日志。
                 raise
-            logger.error(f"服务器内部错误: {exc}", exc_info=True)
+            _log_internal_error(scope, exc)
             response = JSONResponse(
                 status_code=200,
                 content=jsonable_encoder(

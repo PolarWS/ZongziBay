@@ -3,12 +3,17 @@ import logging
 import os
 import re
 import ssl
+import uuid
+from contextlib import closing
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from app.core.config import config
 from app.core.db import db
+from app.core.logging_config import exception_summary
 from app.schemas.assrt import (
     AssrtFileListItem,
     AssrtLang,
@@ -19,8 +24,121 @@ from app.schemas.assrt import (
 )
 from app.schemas.base import BusinessException, ErrorCode
 from app.schemas.notification import NotificationType
+from app.services.archive_service import (
+    ArchiveExtractionError,
+    ExtractedSubtitle,
+    SUBTITLE_EXTENSIONS,
+    extract_subtitle_files,
+)
 
 logger = logging.getLogger(__name__)
+
+
+_SEASON_PATTERNS = (
+    re.compile(r"(?:^|[^A-Za-z0-9])S(\d{1,2})(?=E|[^0-9]|$)", re.IGNORECASE),
+    re.compile(r"(?:^|[^0-9])(\d{1,2})x\d{1,3}(?:[^0-9]|$)", re.IGNORECASE),
+    re.compile(r"E\d{1,3}S(\d{1,2})", re.IGNORECASE),
+    re.compile(r"Season[ _.-]*(\d{1,2})", re.IGNORECASE),
+    re.compile(r"第([0-9]{1,2})季"),
+    re.compile(r"第([一二三四五六七八九十]+)季"),
+)
+_CHINESE_SEASONS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
+    "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _safe_relative_parts(value: Optional[str]) -> tuple[str, ...]:
+    """Normalize a requested relative subtitle path without allowing traversal."""
+    raw = (value or "").replace("\\", "/")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raw = raw.lstrip("/")
+        raw = re.sub(r"^[A-Za-z]:/?", "", raw)
+    parts = tuple(
+        part for part in PurePosixPath(raw).parts
+        if part not in ("", ".", "..") and "\x00" not in part
+    )
+    return parts
+
+
+def _season_from_path(value: str) -> Optional[int]:
+    for pattern in _SEASON_PATTERNS:
+        match = pattern.search(value)
+        if not match:
+            continue
+        raw = match.group(1)
+        if raw.isdigit():
+            season = int(raw)
+        elif "十" in raw:
+            tens, _, units = raw.partition("十")
+            season = (_CHINESE_SEASONS.get(tens, 1) if tens else 1) * 10
+            season += _CHINESE_SEASONS.get(units, 0) if units else 0
+        else:
+            season = _CHINESE_SEASONS.get(raw)
+        if season is not None and 0 <= season <= 99:
+            return season
+    return None
+
+
+def _seasoned_destination(
+    requested_name: Optional[str], source_name: str, extracted: Optional[ExtractedSubtitle] = None
+) -> tuple[str, str]:
+    """Return target directory and filename, grouping recognizable seasons together."""
+    requested_parts = _safe_relative_parts(requested_name)
+    if not requested_parts:
+        requested_parts = _safe_relative_parts(source_name)
+    if not requested_parts:
+        requested_parts = ("subtitle.srt",)
+
+    if extracted is None:
+        source_parts = _safe_relative_parts(source_name)
+    else:
+        source_parts = _safe_relative_parts(extracted.relative_path)
+    source_parts = source_parts or (Path(source_name).name or "subtitle.srt",)
+
+    source_season_index = next(
+        (index for index, part in enumerate(source_parts[:-1]) if _season_from_path(part) is not None),
+        None,
+    )
+    requested_season_index = next(
+        (index for index, part in enumerate(requested_parts[:-1]) if _season_from_path(part) is not None),
+        None,
+    )
+    if extracted is None:
+        season_source = "/".join((*source_parts, *requested_parts))
+        season = _season_from_path(season_source)
+    else:
+        season = _season_from_path(source_parts[-1])
+        if season is None and source_season_index is not None:
+            season = _season_from_path(source_parts[source_season_index])
+        if season is None and requested_season_index is not None:
+            season = _season_from_path(requested_parts[requested_season_index])
+
+    if extracted is None:
+        base_parts = requested_parts[:-1]
+        filename = requested_parts[-1]
+        if season is not None and requested_season_index is None:
+            base_parts = (*base_parts, f"Season {season}")
+        return "/".join(base_parts), filename
+
+    prefix = requested_parts[:-1]
+    if source_season_index is not None:
+        if requested_season_index is not None:
+            prefix = requested_parts[:requested_season_index]
+        season_folder = f"Season {season}" if season is not None else source_parts[source_season_index]
+        output_parts = (*prefix, season_folder, *source_parts[source_season_index + 1:])
+    elif requested_season_index is not None:
+        prefix = requested_parts[:requested_season_index]
+        season_folder = f"Season {season}" if season is not None else requested_parts[requested_season_index]
+        output_parts = (*prefix, season_folder, *source_parts)
+    elif season is not None:
+        output_parts = (*prefix, f"Season {season}", source_parts[-1])
+    else:
+        relative_parts = source_parts
+        if prefix and relative_parts and relative_parts[0].casefold() == prefix[-1].casefold():
+            relative_parts = relative_parts[1:]
+        output_parts = (*prefix, *(relative_parts or source_parts[-1:]))
+    return "/".join(output_parts[:-1]), output_parts[-1]
 
 
 def _friendly_net_error(e: Exception) -> str:
@@ -32,6 +150,8 @@ def _friendly_net_error(e: Exception) -> str:
     它会被原样塞进通知和接口响应，用户看到只会一头雾水。真实原因仍然由调用方
     写进日志，这里只负责给用户一句结论。
     """
+    if isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code in (404, 410):
+        return "字幕服务器上的下载链接已失效"
     reason: Any = e
     # requests 把底层原因挂在 __cause__ 上，逐层剥到最内层才能认出真实类型
     for _ in range(5):
@@ -236,6 +356,52 @@ def _subtitle_url_candidates(url: str) -> List[str]:
     return [u] * _SUBTITLE_DOWNLOAD_RETRY
 
 
+def _download_subtitle_url(url: str, destination: Path, sub_id: int) -> None:
+    urls = _subtitle_url_candidates(url)
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        partial = Path(temporary) / "download"
+        for attempt, candidate in enumerate(urls, 1):
+            try:
+                with closing(requests.get(candidate, timeout=30, stream=True)) as response:
+                    response.raise_for_status()
+                    with partial.open("wb") as output:
+                        for chunk in response.iter_content(chunk_size=8192):
+                            if chunk:
+                                output.write(chunk)
+                partial.replace(destination)
+                return
+            except requests.RequestException as exc:
+                status = exc.response.status_code if exc.response is not None else None
+                logger.debug("字幕下载尝试失败 sub_id=%s attempt=%s error=%s", sub_id, attempt, exception_summary(exc))
+                if status in (404, 410) or attempt == len(urls):
+                    raise
+
+
+def _download_file_from_release(detail: AssrtSubDetail, archive_url: str, filename: str, destination: Path) -> None:
+    # 只从整包取出已勾选的文件。遇到同名文件时优先匹配完整路径。
+    expected = PurePosixPath(filename.replace("\\", "/"))
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        archive = Path(temporary) / "release"
+        _download_subtitle_url(archive_url, archive, detail.id)
+        unpacked = Path(temporary) / "subtitles"
+        try:
+            entries = extract_subtitle_files(str(archive), str(unpacked))
+        except ArchiveExtractionError:
+            release_name = PurePosixPath((detail.filename or "").replace("\\", "/"))
+            if release_name.name.casefold() == expected.name.casefold() and release_name.suffix.lower() in SUBTITLE_EXTENSIONS:
+                archive.replace(destination)
+                return
+            raise
+
+        paths = [PurePosixPath(entry.relative_path) for entry in entries]
+        matches = [path for path in paths if path.as_posix().casefold() == expected.as_posix().casefold()]
+        if not matches and len(expected.parts) == 1:
+            matches = [path for path in paths if path.name.casefold() == expected.name.casefold()]
+        if len(matches) != 1:
+            raise ArchiveExtractionError("整包内找不到唯一匹配的所选字幕文件")
+        (unpacked / Path(*matches[0].parts)).replace(destination)
+
+
 def _has_sub_id(raw: Any) -> bool:
     """判断一条字幕记录是否带有可用 ID（兼容旧版 fileid 字段）。"""
     if not isinstance(raw, dict):
@@ -329,8 +495,8 @@ class AssrtService:
             r.raise_for_status()
             data = r.json()
         except requests.HTTPError as e:
-            logger.warning("ASSRT 请求失败 %s: %s", url, e)
             code = e.response.status_code if e.response is not None else 0
+            logger.warning("ASSRT 请求失败 endpoint=%s error=%s", path, exception_summary(e))
             if code == 509:
                 raise BusinessException(
                     code=ErrorCode.SYSTEM_ERROR.code,
@@ -346,12 +512,16 @@ class AssrtService:
                 message=f"请求字幕服务失败（HTTP {code}），请稍后重试",
             )
         except requests.RequestException as e:
-            logger.warning("ASSRT 请求失败 %s: %s", url, e)
+            logger.warning("ASSRT 请求失败 endpoint=%s error=%s", path, exception_summary(e))
             raise BusinessException(
                 code=ErrorCode.SYSTEM_ERROR.code, message=_friendly_net_error(e)
             )
         if not isinstance(data, dict):
+            logger.warning("ASSRT 响应格式异常 endpoint=%s type=%s", path, type(data).__name__)
             raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message="字幕服务返回格式异常")
+        status = data.get("status")
+        if isinstance(status, int) and (status == 20001 or status >= 30000):
+            logger.warning("ASSRT 返回业务错误 endpoint=%s status=%s", path, status)
         _raise_if_error(data)
         return data
 
@@ -424,51 +594,48 @@ class AssrtService:
             os.makedirs(download_dir, exist_ok=True)
         except OSError as e:
             logger.warning("创建字幕下载目录失败 %s: %s", download_dir, e)
+        release_url = (detail.url or "").strip()
+        selected_name = None
         if file_index is not None and detail.filelist:
             idx = int(file_index)
             if idx < 0 or idx >= len(detail.filelist):
                 raise BusinessException(code=ErrorCode.PARAMS_ERROR.code, message="文件索引超出范围")
             entry = detail.filelist[idx]
-            file_url = entry.url
-            filename = entry.f or f"sub_{sub_id}_{idx}.srt"
+            file_url = (entry.url or "").strip()
+            selected_name = entry.f
+            filename = selected_name or f"sub_{sub_id}_{idx}.srt"
         else:
-            file_url = detail.url
+            file_url = release_url
             filename = detail.filename or f"sub_{sub_id}.rar"
-        if not file_url:
+
+        fallback_name = selected_name if release_url and file_url != release_url else None
+        if not file_url and not fallback_name:
             raise BusinessException(code=ErrorCode.OPERATION_ERROR.code, message="无下载链接")
-        filename = os.path.basename(filename) or f"sub_{sub_id}"
-        safe = re.sub(r"[^\w\-. ]", "_", filename).strip() or f"sub_{sub_id}"
+
+        basename = PurePosixPath(filename.replace("\\", "/")).name or f"sub_{sub_id}"
+        safe = re.sub(r"[^\w\-. ]", "_", basename).strip() or f"sub_{sub_id}"
         filename = safe[:200] if len(safe) > 200 else safe
-        saved_path = os.path.join(download_dir, filename)
-        urls = _subtitle_url_candidates(file_url)
-        last_err: Optional[Exception] = None
-        for attempt, url in enumerate(urls, 1):
-            try:
-                r = requests.get(url, timeout=30, stream=True)
-                r.raise_for_status()
-                with open(saved_path, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-                if attempt > 1:
-                    logger.info("字幕下载第 %d 次尝试成功: %s", attempt, url)
-                return os.path.abspath(saved_path), filename
-            except requests.RequestException as e:
-                last_err = e
-                # 半途失败可能留下不完整文件，删掉再来
-                if os.path.exists(saved_path):
-                    try:
-                        os.remove(saved_path)
-                    except OSError:
-                        pass
-                continue
-            except OSError as e:
-                logger.warning("字幕写入失败 %s: %s", saved_path, e)
-                raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=f"保存失败: {e}")
-        logger.warning("字幕下载失败（已尝试 %d 次，https） %s: %s", len(urls), file_url, last_err)
-        raise BusinessException(
-            code=ErrorCode.SYSTEM_ERROR.code, message=_friendly_net_error(last_err)
-        )
+        saved_path = Path(download_dir).absolute() / filename
+        try:
+            if file_url:
+                try:
+                    _download_subtitle_url(file_url, saved_path, sub_id)
+                    return str(saved_path), filename
+                except requests.HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    if not fallback_name or status not in (404, 410):
+                        raise
+            if fallback_name:
+                _download_file_from_release(detail, release_url, fallback_name, saved_path)
+            return str(saved_path), filename
+        except requests.RequestException as exc:
+            logger.warning("字幕下载失败 sub_id=%s file_index=%s error=%s", sub_id, file_index, exception_summary(exc))
+            raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=_friendly_net_error(exc)) from exc
+        except ArchiveExtractionError as exc:
+            raise BusinessException(code=ErrorCode.OPERATION_ERROR.code, message=str(exc)) from exc
+        except OSError as exc:
+            logger.warning("字幕写入失败 %s: %s", saved_path, exc)
+            raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=f"保存失败: {exc}") from exc
 
     def _create_subtitle_download_task_with_detail(
         self,
@@ -486,22 +653,55 @@ class AssrtService:
         final_target = (target_path or "").strip().replace("\\", "/")
         # 优先使用前端传入的下载目录；未传则按目标路径推断（电影/剧集/番剧/默认）
         if download_path:
-            download_dir = _resolve_download_path(download_path)
+            download_root = _resolve_download_path(download_path)
         else:
-            download_dir = _get_subtitle_download_dir_for_target(final_target)
+            download_root = _get_subtitle_download_dir_for_target(final_target)
+        download_dir = os.path.join(download_root, f"subtitle_{uuid.uuid4().hex[:12]}")
+        os.makedirs(download_dir, exist_ok=True)
         saved_path, filename = self._download_sub_to_path(detail, sub_id, file_index, download_dir=download_dir)
         source_dir = os.path.dirname(saved_path)
         task_name = (detail.native_name or f"字幕 {sub_id}").strip()
         if len(task_name) > 200:
             task_name = task_name[:200]
-        dest_full = ((file_rename or filename) or "").strip() or filename
-        dest_full = dest_full.replace("\\", "/")
-        dest_dir_relative = os.path.dirname(dest_full)
-        if dest_dir_relative and dest_dir_relative != ".":
-            dest_filename = os.path.basename(dest_full) or filename
+        file_tasks: list[dict[str, str]] = []
+        if file_index is None:
+            extracted_dir = os.path.join(download_dir, f"archive_{sub_id}_{uuid.uuid4().hex[:12]}")
+            try:
+                extracted_files = extract_subtitle_files(saved_path, extracted_dir)
+            except ArchiveExtractionError as exc:
+                if Path(filename).suffix.lower() not in SUBTITLE_EXTENSIONS:
+                    raise BusinessException(
+                        code=ErrorCode.OPERATION_ERROR.code,
+                        message=str(exc),
+                    ) from exc
+                extracted_files = []
+
+            if extracted_files:
+                source_prefix = os.path.relpath(extracted_dir, download_dir).replace("\\", "/")
+                for extracted in extracted_files:
+                    dest_dir_relative, dest_filename = _seasoned_destination(
+                        file_rename, extracted.relative_path, extracted
+                    )
+                    file_tasks.append({
+                        "sourcePath": f"{source_prefix}/{extracted.relative_path}",
+                        "targetPath": dest_dir_relative,
+                        "file_rename": dest_filename,
+                    })
+                os.remove(saved_path)
+            else:
+                dest_dir_relative, dest_filename = _seasoned_destination(file_rename, filename)
+                file_tasks.append({
+                    "sourcePath": filename,
+                    "targetPath": dest_dir_relative,
+                    "file_rename": dest_filename,
+                })
         else:
-            dest_dir_relative = ""
-            dest_filename = os.path.basename(dest_full) or filename
+            dest_dir_relative, dest_filename = _seasoned_destination(file_rename, filename)
+            file_tasks.append({
+                "sourcePath": filename,
+                "targetPath": dest_dir_relative,
+                "file_rename": dest_filename,
+            })
         if not final_target:
             final_target = (config.get("paths.default_target_path") or "").replace("\\", "/")
         conn = db.get_conn()
@@ -515,18 +715,19 @@ class AssrtService:
                 taskStatus="moving",
                 commit=False,
             )
-            db.insert_file_task(
-                downloadTaskId=task_id,
-                sourcePath=filename,
-                targetPath=dest_dir_relative,
-                file_rename=dest_filename,
-                file_status="pending",
-                commit=False,
-            )
+            for file_task in file_tasks:
+                db.insert_file_task(
+                    downloadTaskId=task_id,
+                    sourcePath=file_task["sourcePath"],
+                    targetPath=file_task["targetPath"],
+                    file_rename=file_task["file_rename"],
+                    file_status="pending",
+                    commit=False,
+                )
             conn.commit()
             db.insert_notification(
                 title="字幕任务已添加",
-                content=f"字幕「{task_name}」已下载并加入任务队列，将由监控移动至目标路径",
+                content=f"字幕「{task_name}」共 {len(file_tasks)} 个文件已加入任务队列，将由监控移动至目标路径",
                 type=NotificationType.SUCCESS.value,
             )
             return task_id, task_name, source_dir, final_target
@@ -622,7 +823,7 @@ class AssrtService:
         items: List[Tuple[Optional[int], Optional[str]]],
     ) -> None:
         """
-        后台：拉取 ASSRT 详情、逐个下载、回填 file_tasks 的 sourcePath，最后将任务状态改为 moving。
+        后台下载字幕，展开被选中的整包，并回填最终归档文件列表。
         """
         if not items:
             return
@@ -631,7 +832,7 @@ class AssrtService:
         if len(task_name) > 200:
             task_name = task_name[:200]
 
-        # 读取任务创建时写入的 sourcePath，作为字幕下载目录，保证与最初推断的类型目录一致
+        # 每个任务使用独立工作目录，避免同名字幕包相互覆盖。
         conn = db.get_conn()
         cur = conn.cursor()
         cur.execute("SELECT sourcePath FROM download_task WHERE id = ?", (task_id,))
@@ -643,33 +844,87 @@ class AssrtService:
         if not download_dir:
             download_dir = _get_subtitle_download_dir()
 
-        file_tasks = db.get_file_tasks(task_id)
-        file_tasks.sort(key=lambda ft: ft["id"])
-        if len(file_tasks) != len(items):
-            logger.warning("字幕任务 %s file_tasks 数量与 items 不一致，按最小长度处理", task_id)
+        task_download_dir = os.path.join(download_dir, f"subtitle_{task_id}")
+        os.makedirs(task_download_dir, exist_ok=True)
+        db.update_download_task_source_path(task_id, task_download_dir)
+
+        final_file_tasks: list[dict[str, str]] = []
         ok_count = 0
         fail_count = 0
         last_err_msg = ""
-        for i, (file_index, _file_rename) in enumerate(items):
-            if i >= len(file_tasks):
-                break
+        for index, (file_index, file_rename) in enumerate(items):
+            filename = ""
             try:
-                saved_path, filename = self._download_sub_to_path(detail, sub_id, file_index, download_dir=download_dir)
-                db.update_file_task_source_path(file_tasks[i]["id"], filename)
-                ok_count += 1
+                # 不同季的直链字幕可能同名，所以每个下载项也需要独立目录。
+                item_dir = os.path.join(task_download_dir, str(index))
+                saved_path, filename = self._download_sub_to_path(
+                    detail, sub_id, file_index, download_dir=item_dir
+                )
+                source_path = f"{index}/{filename}"
+                if file_index is None:
+                    extracted_dir = os.path.join(task_download_dir, f"archive_{index}")
+                    try:
+                        extracted_files = extract_subtitle_files(saved_path, extracted_dir)
+                    except ArchiveExtractionError:
+                        if Path(filename).suffix.lower() not in SUBTITLE_EXTENSIONS:
+                            raise
+                        extracted_files = []
+
+                    if extracted_files:
+                        for extracted in extracted_files:
+                            target_dir, target_name = _seasoned_destination(
+                                file_rename, extracted.relative_path, extracted
+                            )
+                            final_file_tasks.append({
+                                "sourcePath": f"archive_{index}/{extracted.relative_path}",
+                                "targetPath": target_dir,
+                                "file_rename": target_name,
+                                "file_status": "pending",
+                            })
+                        ok_count += len(extracted_files)
+                        os.remove(saved_path)
+                    else:
+                        target_dir, target_name = _seasoned_destination(file_rename, filename)
+                        final_file_tasks.append({
+                            "sourcePath": source_path,
+                            "targetPath": target_dir,
+                            "file_rename": target_name,
+                            "file_status": "pending",
+                        })
+                        ok_count += 1
+                else:
+                    target_dir, target_name = _seasoned_destination(file_rename, filename)
+                    final_file_tasks.append({
+                        "sourcePath": source_path,
+                        "targetPath": target_dir,
+                        "file_rename": target_name,
+                        "file_status": "pending",
+                    })
+                    ok_count += 1
             except Exception as e:
                 fail_count += 1
                 err_msg = getattr(e, "message", None) or str(e)
                 last_err_msg = err_msg
-                logger.exception("字幕任务 %s 第 %s 个文件下载失败: %s", task_id, i, e)
-                db.update_file_task_status(file_tasks[i]["id"], "failed", err_msg)
+                if isinstance(e, (BusinessException, ArchiveExtractionError)):
+                    logger.warning("字幕文件处理失败 task_id=%s item_index=%s error=%s", task_id, index, err_msg)
+                else:
+                    logger.exception("字幕文件下载或解包失败 task_id=%s item_index=%s", task_id, index)
+                final_file_tasks.append({
+                    "sourcePath": "",
+                    "targetPath": "",
+                    "file_rename": file_rename or filename or "",
+                    "file_status": "failed",
+                    "errorMessage": err_msg,
+                })
                 db.insert_notification(
                     title="字幕下载失败",
-                    content=f"字幕「{task_name}」第 {i + 1} 个文件下载失败: {err_msg}",
+                    content=f"字幕「{task_name}」第 {index + 1} 个文件处理失败: {err_msg}",
                     type=NotificationType.ERROR.value,
                 )
+        db.replace_file_tasks(task_id, final_file_tasks)
         if ok_count == 0:
             db.update_download_task_name_and_status(task_id, task_name, "error", task_info=task_name)
+            logger.error("字幕下载任务失败 task_id=%s sub_id=%s failed=%s", task_id, sub_id, fail_count or len(items))
             db.insert_notification(
                 title="字幕任务失败",
                 content=(
@@ -680,6 +935,8 @@ class AssrtService:
             )
             return
         db.update_download_task_name_and_status(task_id, task_name, "moving", task_info=task_name)
+        logger.info("字幕下载阶段结束 task_id=%s sub_id=%s status=moving downloaded=%s failed=%s",
+                    task_id, sub_id, ok_count, fail_count)
         if fail_count:
             db.insert_notification(
                 title="字幕任务部分失败",

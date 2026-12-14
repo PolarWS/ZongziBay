@@ -4,27 +4,31 @@ pytest 公共配置
 """
 import os
 import tempfile
+from pathlib import Path
 
-# 必须在导入 app 之前设置，否则 config 会加载默认数据库路径
-# 使用临时文件而非 :memory:，避免 Windows 下多线程/多连接问题
-_test_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-_test_db.close()
-os.environ["ZONGZI_DATABASE_PATH"] = os.path.abspath(_test_db.name)
-
-# CI 环境没有 config.yml，通过环境变量注入测试用的用户名和密码
-# 密码直接用 bcrypt 哈希值，避免被 _hash_env_password_if_needed 做 SHA-256 二次哈希
-# （生产环境前端会做 SHA-256 预处理，但测试直接用明文密码）
-os.environ["ZONGZI_SECURITY_USERNAME"] = "admin"
-import bcrypt as _conftest_bcrypt
-os.environ["ZONGZI_SECURITY_PASSWORD"] = _conftest_bcrypt.hashpw(
-    "password123".encode("utf-8"), _conftest_bcrypt.gensalt(rounds=12)
-).decode("utf-8")
-
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core import db
-from app.main import app
+
+def pytest_configure(config):
+    """在收集测试前设置数据目录，确保应用首次导入时使用临时配置和数据库。"""
+    data_dir = tempfile.TemporaryDirectory(prefix="zongzibay-tests-")
+    config.add_cleanup(data_dir.cleanup)
+    (Path(data_dir.name) / "config.yml").touch()
+
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    env.delenv("APP_ENV", raising=False)
+    for key in tuple(os.environ):
+        if key.startswith(("ZONGZI_", "ZONGZIBAY_")) and key != "ZONGZI_LIVE_TESTS":
+            env.delenv(key)
+    env.setenv("ZONGZIBAY_DATA_DIR", data_dir.name)
+    env.setenv("ZONGZIBAY_UPDATE_DIR", str(Path(data_dir.name) / "updates"))
+    env.setenv("ZONGZI_SECURITY_USERNAME", "admin")
+    # 登录测试发送明文，直接注入哈希可以绕过配置加载时的 SHA-256 预处理。
+    password_hash = bcrypt.hashpw(b"password123", bcrypt.gensalt(rounds=4)).decode("ascii")
+    env.setenv("ZONGZI_SECURITY_PASSWORD", password_hash)
 
 
 @pytest.fixture(autouse=True)
@@ -41,20 +45,39 @@ def _reset_login_rate_limiter():
 
 
 @pytest.fixture(scope="session")
-def _cleanup_test_db():
-    """会话结束删除临时数据库"""
-    yield
-    try:
-        os.unlink(_test_db.name)
-    except OSError:
-        pass
+def _test_database():
+    from app.core.db import db
+
+    get_conn = db.get_conn
+    connections = set()
+
+    def track_connection():
+        connection = get_conn()
+        connections.add(connection)
+        return connection
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "get_conn", track_connection)
+        try:
+            db.init_db()
+            db.ensure_api_token_table()
+            yield
+        finally:
+            # TestClient 在其他线程中处理请求，Windows 要求关闭所有连接后才能删除数据库。
+            for connection in connections:
+                connection.close()
 
 
 @pytest.fixture
-def client(_cleanup_test_db):
+def client(_test_database):
     """FastAPI 测试客户端。显式初始化临时库表结构，避免依赖 lifespan 执行顺序。"""
-    db.init_db()
-    return TestClient(app)
+    from app.main import app
+
+    test_client = TestClient(app)
+    try:
+        yield test_client
+    finally:
+        test_client.close()
 
 
 @pytest.fixture

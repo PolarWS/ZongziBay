@@ -7,6 +7,7 @@ from tmdbv3api import TMDb, Movie, TV, Search, Trending, Discover
 from tmdbv3api.exceptions import TMDbException
 
 from app.core.config import config
+from app.core.logging_config import exception_summary
 from app.schemas.base import BusinessException, ErrorCode
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ def _tmdb_error(exc: Exception, subject: str) -> BusinessException:
         return BusinessException(code=ErrorCode.NOT_FOUND_ERROR, message=f"TMDB 中未找到该{subject}")
     if "no api key" in low:
         return BusinessException(code=ErrorCode.SYSTEM_ERROR, message="TMDB API Key 未配置")
+    logger.warning("TMDB 详情请求失败 media_type=%s error=%s", subject, exception_summary(exc))
     return BusinessException(code=ErrorCode.SYSTEM_ERROR, message=f"TMDB 请求失败: {msg}")
 
 # 英文区国家优先级（用于从 alternative_titles 中选取英文标题）
@@ -203,7 +205,7 @@ class TMDBService:
                 })
             return result
         except Exception as e:
-            logger.debug("获取演员阵容失败 media_id=%s: %s", media_id, e)
+            logger.debug("获取演员阵容失败 media_id=%s error=%s", media_id, exception_summary(e))
             return []
 
     def get_movie_details(self, movie_id: int) -> Any:
@@ -239,7 +241,7 @@ class TMDBService:
             finally:
                 self.tmdb.language = old_lang
         except Exception as e:
-            logger.debug("获取电影英文主标题失败 movie_id=%s: %s", movie_id, e)
+            logger.debug("获取电影英文主标题失败 movie_id=%s error=%s", movie_id, exception_summary(e))
         try:
             raw = self.movie.alternative_titles(movie_id)
             titles = raw if isinstance(raw, list) else list(raw) if raw else []
@@ -255,7 +257,7 @@ class TMDBService:
                     return title
             return None
         except Exception as e:
-            logger.debug("获取电影英文标题 alternative_titles 失败 movie_id=%s: %s", movie_id, e)
+            logger.debug("获取电影英文标题 alternative_titles 失败 movie_id=%s error=%s", movie_id, exception_summary(e))
             return None
 
     def get_tv_english_title(self, tv_id: int) -> Optional[str]:
@@ -271,7 +273,7 @@ class TMDBService:
             finally:
                 self.tmdb.language = old_lang
         except Exception as e:
-            logger.debug("获取剧集英文主标题失败 tv_id=%s: %s", tv_id, e)
+            logger.debug("获取剧集英文主标题失败 tv_id=%s error=%s", tv_id, exception_summary(e))
         try:
             raw = self.tv.alternative_titles(tv_id)
             results = raw if isinstance(raw, list) else list(raw) if raw else []
@@ -287,7 +289,7 @@ class TMDBService:
                     return title
             return None
         except Exception as e:
-            logger.debug("获取剧集英文标题 alternative_titles 失败 tv_id=%s: %s", tv_id, e)
+            logger.debug("获取剧集英文标题 alternative_titles 失败 tv_id=%s error=%s", tv_id, exception_summary(e))
             return None
 
     @staticmethod
@@ -311,7 +313,7 @@ class TMDBService:
             results = self._extract_results(raw)
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 热播电影请求失败: %s", e)
+            logger.warning("TMDB 热播电影请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_trending_tv(self, page: int = 1, window: str = "week") -> tuple:
@@ -321,7 +323,7 @@ class TMDBService:
             results = self._extract_results(raw)
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 热播剧集请求失败: %s", e)
+            logger.warning("TMDB 热播剧集请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_popular_movies(self, page: int = 1) -> tuple:
@@ -331,7 +333,7 @@ class TMDBService:
             results = self._extract_results(raw) if not isinstance(raw, list) else raw
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 热门电影请求失败: %s", e)
+            logger.warning("TMDB 热门电影请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_popular_tv(self, page: int = 1) -> tuple:
@@ -341,7 +343,7 @@ class TMDBService:
             results = self._extract_results(raw) if not isinstance(raw, list) else raw
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 热门剧集请求失败: %s", e)
+            logger.warning("TMDB 热门剧集请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_top_rated_movies(self, page: int = 1) -> tuple:
@@ -351,7 +353,7 @@ class TMDBService:
             results = self._extract_results(raw) if not isinstance(raw, list) else raw
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 高分电影请求失败: %s", e)
+            logger.warning("TMDB 高分电影请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_top_rated_tv(self, page: int = 1) -> tuple:
@@ -361,7 +363,7 @@ class TMDBService:
             results = self._extract_results(raw) if not isinstance(raw, list) else raw
             return results, self._total_from_raw(raw, len(results))
         except requests.RequestException as e:
-            logger.warning("TMDB 高分剧集请求失败: %s", e)
+            logger.warning("TMDB 高分剧集请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_top_rated_anime(self, page: int = 1) -> tuple:
@@ -384,10 +386,10 @@ class TMDBService:
                 total = getattr(self.discover, "total_results", 0) or len(results)
             return results, int(total or 0)
         except requests.RequestException as e:
-            logger.warning("TMDB 高分番剧请求失败: %s", e)
+            logger.warning("TMDB 高分番剧请求失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
         except Exception as e:
-            logger.warning("TMDB 高分番剧解析失败: %s", e)
+            logger.warning("TMDB 高分番剧解析失败 page=%s error=%s", page, exception_summary(e))
             return [], 0
 
     def get_search_suggestions(self, query: str, limit: int = 10, media_type: str = "") -> List[str]:
@@ -417,7 +419,7 @@ class TMDBService:
                         suggestions.append(result.name)
             return list(dict.fromkeys(suggestions))[:limit]  # 去重并截取
         except Exception as e:
-            logger.error(f"获取建议时出错: {e}")
+            logger.warning("TMDB 搜索建议获取失败 error=%s", exception_summary(e))
             return []
 
 

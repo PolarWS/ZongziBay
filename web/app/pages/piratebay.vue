@@ -1,17 +1,12 @@
 <script setup lang="ts">
 import { searchTorrentsApiV1PiratebaySearchGet } from '@/api/pirateBay'
 import AppLoadingOverlay from '@/components/AppLoadingOverlay.vue'
+import SearchResultRow from '@/components/SearchResultRow.vue'
+import ResourceMeta from '@/components/ResourceMeta.vue'
 import AppEmpty from '@/components/AppEmpty.vue'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import ResourceDetail from '@/components/ResourceDetail.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
 import {
   ArrowUpCircle,
   ArrowDownCircle,
@@ -22,8 +17,12 @@ import {
   Tag,
   Film,
   Magnet,
+  Search,
+  SlidersHorizontal,
+  RotateCcw,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
-  X,
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -37,6 +36,7 @@ const selected = ref<API.PirateBayTorrent | null>(null)
 const errMsg = ref<string | null>(null)
 const season = ref('')
 const episode = ref('')
+const filtersOpen = ref(false)
 
 // ---- 排序 ----
 type SortField = 'date' | 'size' | 'name' | 'seeders'
@@ -260,193 +260,134 @@ const openMagnetPage = (it: API.PirateBayTorrent) => {
 </script>
 
 <template>
-  <div class="px-2 md:px-0">
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-2 sm:gap-4">
-      <h1 class="text-lg font-semibold truncate min-w-0">海盗湾搜索：{{ q || '—' }}</h1>
-      
-      <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <div class="flex items-center gap-1">
-          <span class="text-sm font-medium">年份</span>
+  <div class="mx-auto max-w-5xl space-y-3 sm:space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div class="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
+        <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+          <Search class="size-4" aria-hidden="true" />
+        </span>
+        <div class="min-w-0">
+          <p v-if="q" class="text-xs text-muted-foreground">海盗湾搜索</p>
+          <h1 class="text-lg font-semibold [overflow-wrap:anywhere] sm:text-xl">{{ q || '海盗湾搜索' }}</h1>
+        </div>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        class="h-11 sm:hidden"
+        aria-controls="torrent-filters"
+        :aria-expanded="filtersOpen"
+        @click="filtersOpen = !filtersOpen"
+      >
+        <SlidersHorizontal aria-hidden="true" />筛选
+      </Button>
+      <form
+        id="torrent-filters"
+        class="w-full grid-cols-3 gap-2 rounded-lg border border-border bg-card p-3 sm:flex sm:w-auto sm:flex-wrap sm:items-center"
+        :class="filtersOpen ? 'grid' : 'hidden'"
+        aria-label="搜索筛选"
+        @submit.prevent="onApplyFilter(); filtersOpen = false"
+      >
+        <div class="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center">
+          <label for="torrent-year" class="text-sm font-medium">年份</label>
           <Input
+            id="torrent-year"
             v-model="year"
-            class="w-14 h-8 px-2 text-center"
+            control-size="sm"
+            class="px-2 text-center max-sm:h-11 sm:w-14"
+            inputmode="numeric"
             placeholder="可选"
             maxlength="4"
-            @keyup.enter="onApplyFilter"
           />
         </div>
-        <div class="flex items-center gap-1">
-            <span class="text-sm font-medium">S</span>
-            <Input v-model="season" class="w-12 h-8 px-1 text-center" placeholder="01" @keyup.enter="onApplyFilter" />
+        <div class="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center">
+            <label for="torrent-season" class="text-sm font-medium">季</label>
+            <Input id="torrent-season" v-model="season" control-size="sm" class="px-1 text-center max-sm:h-11 sm:w-12" inputmode="numeric" placeholder="01" />
         </div>
-        <div class="flex items-center gap-1">
-            <span class="text-sm font-medium">E</span>
+        <div class="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center">
+            <label for="torrent-episode" class="text-sm font-medium">集</label>
             <Input 
+                id="torrent-episode"
                 v-model="episode" 
-                class="w-12 h-8 px-1 text-center" 
+                control-size="sm" class="px-1 text-center max-sm:h-11 sm:w-12"
+                inputmode="numeric"
                 placeholder="01" 
                 :disabled="!season"
-                @keyup.enter="onApplyFilter" 
             />
         </div>
-        <Button size="sm" @click="onApplyFilter">筛选</Button>
-        <Button size="sm" variant="outline" @click="onClearFilter">清除</Button>
-      </div>
+        <div class="col-span-3 flex justify-end gap-2">
+          <Button size="sm" type="submit" class="max-sm:h-11"><SlidersHorizontal aria-hidden="true" />应用</Button>
+          <Button size="icon-sm" type="button" variant="outline" class="max-sm:size-11" aria-label="清除筛选" title="清除筛选" @click="onClearFilter">
+            <RotateCcw aria-hidden="true" />
+          </Button>
+        </div>
+      </form>
     </div>
     <AppLoadingOverlay v-if="loading" />
     <div v-else-if="items.length > 0">
       <!-- 排序控件（仅当页排序，API 不支持服务端排序） -->
-      <div class="flex items-center gap-1.5 text-xs text-muted-foreground mb-4">
-        <ArrowUpDown class="w-3.5 h-3.5 shrink-0" />
-        <span class="mr-0.5">排序</span>
-        <Badge
+      <div class="mb-2 flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground sm:gap-x-2">
+        <ArrowUpDown class="mr-1 size-4 shrink-0" aria-hidden="true" />
+        <span class="sr-only">当前页排序</span>
+        <Button
           v-for="opt in SORT_OPTIONS"
           :key="opt.field"
-          :variant="sortField === opt.field ? 'default' : 'outline'"
-          class="cursor-pointer hover:opacity-80 select-none h-6 px-2 text-xs leading-none flex items-center gap-0.5 transition-colors"
+          type="button"
+          size="sm"
+          class="aria-pressed:bg-primary/10 aria-pressed:text-primary max-sm:min-h-11"
+          variant="ghost"
+          :aria-pressed="sortField === opt.field"
           @click="toggleSort(opt.field)"
         >
           {{ opt.label }}
-          <span v-if="sortField === opt.field" class="text-[10px] ml-0.5">{{ sortOrder === 'asc' ? '▲' : '▼' }}</span>
-        </Badge>
-        <button
-          v-if="sortField"
-          class="inline-flex items-center justify-center rounded-full w-4 h-4 text-[10px] text-muted-foreground/60 hover:text-muted-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
-          title="清除排序"
-          @click="sortField = null; sortOrder = 'desc'"
-        >
-          <X class="w-3 h-3" />
-        </button>
-        <span
-          v-if="sortField"
-          class="text-[10px] text-muted-foreground/40 select-none"
-          title="API 不支持服务端排序，仅对当前页结果排序"
-        >当页</span>
+          <component :is="sortOrder === 'asc' ? ArrowUp : ArrowDown" v-if="sortField === opt.field" class="size-3.5" aria-hidden="true" />
+          <span v-if="sortField === opt.field" class="sr-only">{{ sortOrder === 'asc' ? '升序' : '降序' }}</span>
+        </Button>
+        <span class="ml-auto text-xs tabular-nums">{{ sortedItems.length }} 条</span>
       </div>
-      <div class="rounded-md border border-border bg-card shadow-sm">
-      <ul class="divide-y divide-border">
-        <li
-          v-for="it in sortedItems"
-          :key="it.id"
-          class="p-4 md:p-5 hover:bg-muted/50 cursor-pointer"
-          @click="onOpenDetails(it)"
-        >
-          <div class="text-sm font-medium break-words">
-            {{ it.name }}
-          </div>
-          <div class="mt-2 text-xs text-muted-foreground grid grid-cols-[1fr_auto] items-center gap-y-2 gap-x-6">
-            <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
-              <span v-if="it.added">时间 {{ formatAdded(it.added) }}</span>
-              <span>大小 {{ formatSize(it.size) }}</span>
-              <span v-if="it.username">用户 {{ it.username }}</span>
-              <span>做种 {{ it.seeders }}</span>
-              <span>下载 {{ it.leechers }}</span>
-              <span v-if="it.num_files">文件数 {{ it.num_files }}</span>
-            </div>
-            <div class="justify-self-end">
-              <Button
-                v-if="it.magnet"
-                size="sm"
-                variant="outline"
-                @click.stop="openMagnetPage(it)"
-              >
-                磁力
-              </Button>
-            </div>
-          </div>
-        </li>
+      <ul class="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+        <SearchResultRow v-for="it in sortedItems" :key="it.id" :title="it.name" compact @open="onOpenDetails(it)">
+          <ResourceMeta :icon="HardDrive" label="大小" :value="formatSize(it.size)" />
+          <ResourceMeta :icon="ArrowUpCircle" label="做种" :value="it.seeders" />
+          <ResourceMeta :icon="ArrowDownCircle" label="下载" :value="it.leechers" />
+          <ResourceMeta v-if="it.num_files" class="max-sm:hidden" :icon="Files" label="文件数" :value="it.num_files" />
+          <ResourceMeta v-if="it.added" class="max-sm:hidden" :icon="Clock" label="发布时间" :value="formatAdded(it.added)" />
+          <ResourceMeta v-if="it.username" class="max-sm:hidden" :icon="User" label="发布用户" :value="it.username" />
+          <template v-if="it.magnet" #actions>
+            <Button size="sm" variant="outline" aria-label="解析磁力" title="解析磁力" class="max-sm:px-0" @click="openMagnetPage(it)">
+              <Magnet class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">解析磁力</span>
+            </Button>
+          </template>
+        </SearchResultRow>
       </ul>
-      </div>
     </div>
     <AppEmpty v-else :title="errMsg ? '搜索失败' : '暂无结果'">
       <Button v-if="errMsg" size="sm" @click="fetchData">刷新</Button>
     </AppEmpty>
-    <Dialog v-model:open="open">
-      <DialogContent class="max-w-2xl max-h-[85vh] overflow-y-auto w-[90vw] sm:w-full rounded-xl">
-        <DialogHeader>
-          <DialogTitle class="text-lg font-semibold tracking-tight leading-normal">{{ selected?.name || '详情' }}</DialogTitle>
-          <DialogDescription>
-            海盗湾资源详情
-          </DialogDescription>
-        </DialogHeader>
-        
-        <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-6 p-4 rounded-lg bg-muted/30 border border-border/50">
-          <!-- Seeders -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <ArrowUpCircle class="w-3.5 h-3.5" /> 做种 (Seeders)
-            </span>
-            <span class="font-mono text-sm pl-6 font-medium">{{ selected?.seeders || '—' }}</span>
-          </div>
-
-          <!-- Leechers -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <ArrowDownCircle class="w-3.5 h-3.5" /> 下载 (Leechers)
-            </span>
-            <span class="font-mono text-sm pl-6">{{ selected?.leechers || '—' }}</span>
-          </div>
-
-          <!-- Size -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <HardDrive class="w-3.5 h-3.5" /> 大小
-            </span>
-            <span class="font-mono text-sm pl-6">{{ formatSize(selected?.size || '') }}</span>
-          </div>
-
-          <!-- Files -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Files class="w-3.5 h-3.5" /> 文件数
-            </span>
-            <span class="font-mono text-sm pl-6">{{ selected?.num_files || '—' }}</span>
-          </div>
-
-          <!-- User -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <User class="w-3.5 h-3.5" /> 发布用户
-            </span>
-            <span class="font-mono text-sm pl-6 truncate" :title="selected?.username">{{ selected?.username || '—' }}</span>
-          </div>
-
-          <!-- Date -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Clock class="w-3.5 h-3.5" /> 发布时间
-            </span>
-            <span class="font-mono text-sm pl-6">{{ formatAdded(selected?.added || '') }}</span>
-          </div>
-
-          <!-- Category -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Tag class="w-3.5 h-3.5" /> 分类
-            </span>
-            <span class="font-mono text-sm pl-6">{{ selected?.category || '—' }}</span>
-          </div>
-
-          <!-- IMDb -->
-          <div class="flex flex-col gap-1.5">
-            <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
-              <Film class="w-3.5 h-3.5" /> IMDb
-            </span>
-            <span class="font-mono text-sm pl-6 truncate">{{ selected?.imdb || '—' }}</span>
-          </div>
-        </div>
-
-        <div class="mt-2 flex justify-end">
-            <Button
-            v-if="selected?.magnet"
-            class="w-full sm:w-auto gap-2"
-            @click="selected && openMagnetPage(selected)"
-            >
-            <Magnet class="w-4 h-4" />
-            打开磁力链接
-            </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <ResourceDetail
+      v-model:open="open"
+      source="海盗湾"
+      :title="selected?.name || '资源详情'"
+      :icon="Magnet"
+      :highlights="[
+        { icon: HardDrive, label: '大小', value: formatSize(selected?.size || '') },
+        { icon: ArrowUpCircle, label: '做种', value: selected?.seeders },
+        { icon: ArrowDownCircle, label: '下载', value: selected?.leechers },
+      ]"
+      :fields="[
+        { icon: Files, label: '文件数', value: selected?.num_files },
+        { icon: Clock, label: '发布时间', value: formatAdded(selected?.added || '') },
+        { icon: User, label: '发布用户', value: selected?.username },
+        { icon: Tag, label: '分类', value: selected?.category },
+        { icon: Film, label: 'IMDb', value: selected?.imdb },
+      ]"
+    >
+      <template v-if="selected?.magnet" #actions>
+        <Button @click="selected && openMagnetPage(selected)">
+          <Magnet aria-hidden="true" />解析磁力
+        </Button>
+      </template>
+    </ResourceDetail>
   </div>
 </template>

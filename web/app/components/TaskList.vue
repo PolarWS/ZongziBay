@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { listTasksApiV1TasksListGet, cancelTaskApiV1TasksCancelTaskIdPost } from '@/api/tasks'
 import AppPagination from '@/components/AppPagination.vue'
-import { Loader2, Ban, MoreHorizontal, Download, FolderOpen, Play, CheckCircle2, XCircle, Clock, Activity, FileText, ChevronDown, AlertCircle, ArrowRight } from 'lucide-vue-next'
-import { formatFileTaskStatus } from '@/utils/status'
+import AppSelect from '@/components/AppSelect.vue'
+import TaskStatusBadge from '@/components/TaskStatusBadge.vue'
+import { Loader2, Ban, Download, FolderOpen, Play, CheckCircle2, XCircle, Clock, Activity, FileText, ChevronRight, AlertCircle, ArrowRight } from 'lucide-vue-next'
+import { formatFileTaskStatus, formatTaskStatus } from '@/utils/status'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
-import { onClickOutside } from '@vueuse/core'
 import {
   Dialog,
   DialogContent,
@@ -13,8 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import AppEmpty from '@/components/AppEmpty.vue'
-import { formatTaskStatus } from '@/utils/status'
 
 const props = withDefaults(
   defineProps<{ refreshIntervalMs?: number }>(),
@@ -26,10 +25,14 @@ const total = ref(0)
 const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(10)
-const ROW_HEIGHT = 60
-const HEADER_HEIGHT = 41
-const listHeight = computed(() => `${10 * ROW_HEIGHT + HEADER_HEIGHT}px`)
+const pageSizeOptions = [10, 20, 50].map(value => ({ label: `${value} 条 / 页`, value }))
+const cancelableStatuses = new Set(['downloading', 'pending_download', 'pending', 'paused', 'seeding', 'fetching_metadata', 'fetching_metadata_failed'])
+const activeStatuses = new Set(['downloading', 'moving', 'fetching_metadata'])
+const failedStatuses = new Set(['error', 'fetching_metadata_failed'])
 let timer: number | undefined
+let requestSequence = 0
+let lastAppliedRequest = 0
+let loadingRequest = 0
 
 function startRefreshTimer() {
   if (timer) clearInterval(timer)
@@ -45,77 +48,81 @@ const selected = ref<API.DownloadTask | null>(null)
 const selectedFileTask = ref<API.FileTask | null>(null)
 const taskToCancel = ref<API.DownloadTask | null>(null)
 
-const isPageSizeOpen = ref(false)
-const pageSizeRef = ref<HTMLElement | null>(null)
-
-onClickOutside(pageSizeRef, () => {
-  isPageSizeOpen.value = false
-})
-
-const setPageSize = (size: number) => {
-  pageSize.value = size
-  isPageSizeOpen.value = false
+function countFailedFiles(task?: API.DownloadTask | null) {
+  return task?.file_tasks?.filter(file => file.file_status === 'failed').length ?? 0
 }
+
+function taskStatusBadge(task?: API.DownloadTask | null) {
+  const status = task?.taskStatus ?? ''
+  const label = formatTaskStatus(status)
+  const totalFiles = task?.file_tasks?.length ?? 0
+  const failed = countFailedFiles(task)
+  if (failed > 0) {
+    const title = `${failed} / ${totalFiles} 个文件失败`
+    if (failed === totalFiles && (status === 'error' || status === 'completed' || status === 'seeding')) {
+      return { label: '全部失败', tone: 'error', title } as const
+    }
+    if (status === 'completed' || status === 'seeding') {
+      return { label: '部分失败', tone: 'warning', title } as const
+    }
+  }
+  if (failedStatuses.has(status)) return { label, tone: 'error' } as const
+  if (status === 'completed') return { label, tone: 'success' } as const
+  if (status === 'seeding') return { label, tone: 'seeding' } as const
+  if (activeStatuses.has(status)) return { label, tone: 'active' } as const
+  return { label, tone: 'neutral' } as const
+}
+
+function fileStatusBadge(status?: API.FileTaskStatus) {
+  const label = formatFileTaskStatus(status)
+  if (status === 'failed') return { label, tone: 'error' } as const
+  if (status === 'completed') return { label, tone: 'success' } as const
+  if (status === 'processing') return { label, tone: 'active' } as const
+  return { label, tone: 'neutral' } as const
+}
+
+const selectedStatus = computed(() => taskStatusBadge(selected.value))
+const selectedFailedFiles = computed(() => countFailedFiles(selected.value))
 
 const loadTasks = async (opts?: { silent?: boolean }) => {
   const silent = !!opts?.silent
+  const request = ++requestSequence
+  const requestedPage = page.value
+  const requestedPageSize = pageSize.value
+  if (!silent) {
+    loadingRequest = request
+    loading.value = true
+  }
   try {
-    if (!silent) loading.value = true
     const res = await listTasksApiV1TasksListGet(
-      { page: page.value, page_size: pageSize.value },
+      { page: requestedPage, page_size: requestedPageSize },
       silent ? { skipErrorHandler: true } : {}
     )
+    if (request < lastAppliedRequest || requestedPage !== page.value || requestedPageSize !== pageSize.value) return
+    lastAppliedRequest = request
     const nextItems = res?.data?.items ?? []
-    const nextTotal = res?.data?.total ?? 0
-
-    const same =
-      tasks.value.length === nextItems.length &&
-      tasks.value.every((t, i) => t.id === nextItems[i]?.id && t.updateTime === nextItems[i]?.updateTime)
-
-    if (!same) {
-      const oldById = new Map<number, API.DownloadTask>(tasks.value.map(t => [t.id, t]))
-      const merged: API.DownloadTask[] = []
-      for (const it of nextItems) {
-        const old = oldById.get(it.id)
-        if (
-          old &&
-          old.updateTime === it.updateTime &&
-          old.taskStatus === it.taskStatus &&
-          old.targetPath === it.targetPath &&
-          old.sourceUrl === it.sourceUrl &&
-          old.sourcePath === it.sourcePath &&
-          old.taskName === it.taskName &&
-          old.taskInfo === it.taskInfo
-        ) {
-          merged.push(old)
-        } else {
-          merged.push(it)
+    // 文件任务可在父任务的更新时间未变时单独更新。
+    tasks.value = nextItems
+    total.value = res?.data?.total ?? 0
+    if (selected.value) {
+      const updated = nextItems.find(task => task.id === selected.value?.id)
+      if (updated) {
+        selected.value = updated
+        if (selectedFileTask.value?.downloadTaskId === updated.id) {
+          const updatedFile = updated.file_tasks?.find(file => file.id === selectedFileTask.value?.id)
+          if (updatedFile) selectedFileTask.value = updatedFile
         }
       }
-      tasks.value.splice(0, tasks.value.length, ...merged)
-      
-      // 同步更新已选中的任务详情
-      if (selected.value) {
-        const updated = merged.find(t => t.id === selected.value?.id)
-        if (updated) selected.value = updated
-      }
     }
-    total.value = nextTotal
   } finally {
-    if (!silent) loading.value = false
+    if (request === loadingRequest) loading.value = false
   }
 }
 const onOpenDetails = (item: API.DownloadTask) => {
   selected.value = item
   open.value = true
 }
-watch(() => page.value, () => {
-  loadTasks()
-})
-watch(() => pageSize.value, () => {
-  page.value = 1
-  loadTasks()
-})
+watch([page, pageSize], () => loadTasks())
 watch(() => props.refreshIntervalMs, startRefreshTimer, { immediate: false })
 onMounted(() => {
   loadTasks()
@@ -162,139 +169,91 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
 }
 </script>
 <template>
-  <div class="w-full">
-    <!-- Header Controls -->
-    <div class="flex items-center justify-between mb-4 px-1">
-       <div class="relative w-full max-w-sm">
-         <!-- Placeholder for local search if needed -->
-       </div>
-       <div class="flex items-center gap-3">
-        <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">每页行数</span>
-        <div class="relative" ref="pageSizeRef">
-          <button
-            type="button"
-            class="flex h-8 w-16 items-center justify-between rounded-md border border-input bg-background px-2 py-1 text-xs font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 cursor-pointer"
-            @click="isPageSizeOpen = !isPageSizeOpen"
-          >
-            {{ pageSize }}
-            <ChevronDown class="h-3 w-3 opacity-50" />
-          </button>
-          
-          <div v-if="isPageSizeOpen" class="absolute right-0 top-full mt-1 w-20 rounded-md border border-border bg-popover text-popover-foreground shadow-md z-50 animate-in fade-in-0 zoom-in-95">
-             <div class="p-1">
-                <div 
-                  v-for="size in [10, 20, 50]" 
-                  :key="size"
-                  class="relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 cursor-pointer"
-                  :class="{ 'bg-accent text-accent-foreground': pageSize === size }"
-                  @click="setPageSize(size)"
-                >
-                  {{ size }}
-                </div>
-             </div>
-          </div>
-        </div>
+  <section aria-labelledby="home-tasks-title" class="min-w-0">
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-2 sm:mb-4 sm:gap-x-4">
+      <div class="flex min-h-11 items-center gap-2.5">
+        <Activity class="size-5 shrink-0 text-primary" aria-hidden="true" />
+        <h2 id="home-tasks-title" class="text-xl font-bold tracking-tight sm:text-2xl">任务列表</h2>
+        <span v-if="total > 0" class="text-sm tabular-nums text-muted-foreground" :aria-label="`共 ${total} 项任务`">{{ total }}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <slot name="toolbar" />
+        <AppSelect v-model="pageSize" label="每页任务数" :options="pageSizeOptions" @update:model-value="page = 1" />
       </div>
     </div>
 
-    <!-- Table Container：桌面端不出现横向滚动条，表格随容器宽度自适应 -->
-    <div class="rounded-xl border border-border overflow-hidden relative z-10">
-      <div class="w-full overflow-x-auto md:overflow-x-visible">
-        <table class="w-full caption-bottom text-sm table-fixed min-w-0">
-          <thead class="[&_tr]:border-b">
-            <tr class="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted">
-              <th class="h-12 px-2 sm:px-4 text-left align-middle font-medium text-muted-foreground w-[50%] sm:w-[26%]">任务名称</th>
-              <th class="h-12 px-4 text-left align-middle font-medium text-muted-foreground w-[24%] hidden sm:table-cell">来源</th>
-              <th class="h-12 px-4 text-left align-middle font-medium text-muted-foreground w-[24%] hidden sm:table-cell">目标路径</th>
-              <th class="h-12 px-2 sm:px-4 text-left align-middle font-medium text-muted-foreground w-[25%] sm:w-[14%]">状态</th>
-              <th class="h-12 px-2 sm:px-4 text-right align-middle font-medium text-muted-foreground w-[25%] sm:w-[12%]">操作</th>
-            </tr>
-          </thead>
-          <tbody class="[&_tr:last-child]:border-0">
-            <tr v-if="loading && tasks.length === 0">
-               <td colspan="5" class="h-24 text-center">
-                  <div class="flex justify-center items-center">
-                    <Loader2 class="w-6 h-6 animate-spin text-muted-foreground" />
-                  </div>
-               </td>
-            </tr>
-            <tr v-else-if="tasks.length === 0">
-              <td colspan="5" class="h-24 text-center">
-                <div class="flex flex-col items-center justify-center text-muted-foreground gap-2">
-                   <div class="p-2 rounded-full bg-muted/50">
-                     <Download class="w-5 h-5 opacity-50" />
-                   </div>
-                   <span>暂无任务</span>
-                </div>
-              </td>
-            </tr>
-            <tr 
-              v-for="item in tasks" 
-              :key="item.id"
-              class="border-b transition-colors hover:bg-muted/30 data-[state=selected]:bg-muted cursor-pointer group"
-              @click="onOpenDetails(item)"
-            >
-              <td class="p-2 sm:p-4 align-middle font-medium text-foreground min-w-0">
-                <div class="truncate" :title="item.taskName">{{ item.taskName }}</div>
-              </td>
-              <td class="p-4 align-middle text-muted-foreground font-mono text-xs min-w-0 hidden sm:table-cell">
-                <div class="truncate" :title="item.sourceUrl || item.sourcePath">
-                  {{ item.sourceUrl || item.sourcePath }}
-                </div>
-              </td>
-              <td class="p-4 align-middle text-muted-foreground font-mono text-xs min-w-0 hidden sm:table-cell">
-                <div class="truncate" :title="item.targetPath">
-                  {{ item.targetPath }}
-                </div>
-              </td>
-              <td class="p-2 sm:p-4 align-middle [&:has([role=checkbox])]:pr-0">
-                 <div class="flex items-center gap-2">
-                    <span class="relative flex h-2 w-2">
-                      <span v-if="['downloading', 'pending_download', 'moving', 'seeding', 'fetching_metadata'].includes(item.taskStatus || '')" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-500 opacity-75" :class="{ 'bg-purple-500': item.taskStatus === 'seeding' }"></span>
-                      <span class="relative inline-flex rounded-full h-2 w-2" 
-                        :class="{
-                          'bg-blue-500': ['downloading', 'pending_download', 'moving', 'fetching_metadata'].includes(item.taskStatus || ''),
-                          'bg-purple-500': item.taskStatus === 'seeding',
-                          'bg-green-500': item.taskStatus === 'completed',
-                          'bg-red-500': ['cancelled', 'error', 'fetching_metadata_failed'].includes(item.taskStatus || ''),
-                          'bg-yellow-500': ['pending', 'paused'].includes(item.taskStatus || '')
-                        }"
-                      ></span>
-                    </span>
-                    <span class="text-xs font-medium capitalize">{{ formatTaskStatus(item.taskStatus) }}</span>
-                 </div>
-              </td>
-              <td class="p-2 sm:p-4 align-middle [&:has([role=checkbox])]:pr-0 text-right">
-                <div class="flex items-center justify-end h-8">
-                  <Button 
-                     v-if="['downloading', 'pending_download', 'pending', 'paused', 'seeding', 'fetching_metadata', 'fetching_metadata_failed'].includes(item.taskStatus || '')"
-                     variant="ghost" 
-                     size="sm" 
-                     class="h-8 text-xs font-medium text-muted-foreground hover:text-destructive hover:bg-destructive/10 px-2"
-                     @click.stop="onCancel(item)"
-                  >
-                    取消
-                  </Button>
-                  <span v-else class="text-xs text-muted-foreground/50 select-none px-2">完成</span>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+    <div v-if="!tasks.length" class="grid min-h-40 place-items-center rounded-xl border border-border bg-card px-4 text-center" :aria-busy="loading">
+      <div v-if="loading" class="text-muted-foreground" role="status">
+        <Loader2 class="size-6 motion-safe:animate-spin" aria-hidden="true" />
+        <span class="sr-only">正在加载任务</span>
       </div>
-      
-      <!-- Loading Overlay for Refresh -->
-      <div v-if="loading && tasks.length > 0" class="absolute top-2 right-2 z-20">
-          <Loader2 class="w-3 h-3 animate-spin text-muted-foreground" />
+      <div v-else class="grid justify-items-center gap-2 text-sm text-muted-foreground">
+        <span class="grid size-11 place-items-center rounded-lg bg-muted text-muted-foreground">
+          <Download class="size-5" aria-hidden="true" />
+        </span>
+        <p>暂无下载任务</p>
       </div>
     </div>
-    
-    <AppPagination
-      v-model:page="page"
-      :items-per-page="pageSize"
-      :total="total"
-      class="mt-4"
-    />
+
+    <div v-else class="relative rounded-xl border border-border bg-card" :aria-busy="loading">
+      <table class="w-full table-fixed text-sm" aria-labelledby="home-tasks-title">
+        <thead class="border-b border-border bg-muted/45 text-start text-muted-foreground">
+          <tr>
+            <th scope="col" class="w-auto rounded-ss-xl ps-3 pe-1 text-start font-medium sm:w-[31%] sm:px-4">任务名称</th>
+            <th scope="col" class="hidden w-[22%] px-3 text-start font-medium sm:table-cell">来源</th>
+            <th scope="col" class="hidden w-[22%] px-3 text-start font-medium sm:table-cell">目标路径</th>
+            <th scope="col" class="h-11 w-[5.25rem] px-1 text-start font-medium sm:w-auto sm:px-3">状态</th>
+            <th scope="col" class="w-12 rounded-se-xl pe-2 text-end font-medium sm:w-[5.5rem] sm:pe-4">
+              <span class="max-sm:sr-only">操作</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in tasks" :key="item.id" class="group cursor-pointer border-b border-border/80 transition-colors last:border-0 hover:bg-primary/5 focus-within:bg-primary/5" @click="onOpenDetails(item)">
+            <td class="ps-2 pe-1 align-middle sm:px-3">
+              <button
+                type="button"
+                class="flex min-h-12 w-full cursor-pointer items-center gap-1.5 rounded-md px-1 text-start text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring sm:min-h-14"
+                :title="item.taskName"
+                @click.stop="onOpenDetails(item)"
+              >
+                <Download class="hidden size-4 shrink-0 text-muted-foreground lg:block" aria-hidden="true" />
+                <span class="truncate">{{ item.taskName }}</span>
+                <ChevronRight class="size-3.5 shrink-0 text-muted-foreground/75 group-hover:text-primary" aria-hidden="true" />
+              </button>
+            </td>
+            <td class="hidden px-3 align-middle text-xs text-muted-foreground sm:table-cell">
+              <div class="truncate" :title="item.sourceUrl || item.sourcePath">{{ item.sourceUrl || item.sourcePath || '—' }}</div>
+            </td>
+            <td class="hidden px-3 align-middle text-xs text-muted-foreground sm:table-cell">
+              <div class="truncate" :title="item.targetPath">{{ item.targetPath || '—' }}</div>
+            </td>
+            <td class="px-1 align-middle sm:px-3">
+              <TaskStatusBadge v-bind="taskStatusBadge(item)" />
+            </td>
+            <td class="pe-1 align-middle text-end sm:pe-3">
+              <Button
+                v-if="cancelableStatuses.has(item.taskStatus || '')"
+                variant="ghost"
+                size="icon"
+                class="size-11 text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:w-auto sm:px-2"
+                aria-label="取消任务"
+                title="取消任务"
+                @click.stop="onCancel(item)"
+              >
+                <Ban class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">取消</span>
+              </Button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <Loader2 v-if="loading" class="pointer-events-none absolute end-3 top-3 size-4 text-muted-foreground motion-safe:animate-spin" aria-hidden="true" />
+    </div>
+
+    <AppPagination v-model:page="page" :items-per-page="pageSize" :total="total" class="mb-0 mt-4" />
+
 
     <Dialog v-model:open="open">
       <DialogContent class="max-h-[85vh] overflow-y-auto overflow-x-auto w-[calc(100vw-1rem)] sm:w-full max-w-[min(56rem,100vw)] rounded-xl min-w-0">
@@ -322,21 +281,7 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
                      <span class="text-muted-foreground font-medium text-xs flex items-center gap-2">
                        <Activity class="w-3 h-3" /> 状态
                      </span>
-                     <span class="font-mono text-sm pl-5 flex items-center gap-2">
-                        <span class="relative flex h-2.5 w-2.5">
-                          <span v-if="['downloading', 'pending_download', 'moving', 'seeding', 'fetching_metadata'].includes(selected?.taskStatus || '')" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-500 opacity-75" :class="{ 'bg-purple-500': selected?.taskStatus === 'seeding' }"></span>
-                          <span class="relative inline-flex rounded-full h-2.5 w-2.5" 
-                            :class="{
-                              'bg-blue-500': ['downloading', 'pending_download', 'moving', 'fetching_metadata'].includes(selected?.taskStatus || ''),
-                              'bg-purple-500': selected?.taskStatus === 'seeding',
-                              'bg-green-500': selected?.taskStatus === 'completed',
-                              'bg-red-500': ['cancelled', 'error', 'fetching_metadata_failed'].includes(selected?.taskStatus || ''),
-                              'bg-yellow-500': ['pending', 'paused'].includes(selected?.taskStatus || '')
-                            }"
-                          ></span>
-                        </span>
-                        {{ formatTaskStatus(selected?.taskStatus) }}
-                     </span>
+                     <div class="pl-5"><TaskStatusBadge v-bind="selectedStatus" /></div>
                   </div>
 
                   <div class="flex flex-col gap-1">
@@ -385,28 +330,15 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
                <span class="text-muted-foreground font-medium flex items-center gap-2">
                  <Activity class="w-4 h-4" /> 状态
                </span>
-               <span class="font-mono flex items-center gap-2">
-                  <span class="relative flex h-2.5 w-2.5">
-                    <span v-if="['downloading', 'pending_download', 'moving', 'seeding', 'fetching_metadata'].includes(selected?.taskStatus || '')" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-500 opacity-75" :class="{ 'bg-purple-500': selected?.taskStatus === 'seeding' }"></span>
-                    <span class="relative inline-flex rounded-full h-2.5 w-2.5" 
-                      :class="{
-                        'bg-blue-500': ['downloading', 'pending_download', 'moving', 'fetching_metadata'].includes(selected?.taskStatus || ''),
-                        'bg-purple-500': selected?.taskStatus === 'seeding',
-                        'bg-green-500': selected?.taskStatus === 'completed',
-                        'bg-red-500': ['cancelled', 'error', 'fetching_metadata_failed'].includes(selected?.taskStatus || ''),
-                        'bg-yellow-500': ['pending', 'paused'].includes(selected?.taskStatus || '')
-                      }"
-                    ></span>
-                  </span>
-                  {{ formatTaskStatus(selected?.taskStatus) }}
-               </span>
+               <div><TaskStatusBadge v-bind="selectedStatus" /></div>
              </div>
            </div>
 
            <!-- File Tasks Section -->
            <div v-if="selected?.file_tasks && selected.file_tasks.length > 0" class="space-y-2">
-              <h4 class="font-medium text-foreground flex items-center gap-2">
+              <h4 class="flex flex-wrap items-center gap-2 font-medium text-foreground">
                 <FileText class="w-4 h-4" /> 关联文件任务
+                <span v-if="selectedFailedFiles" class="text-xs text-destructive">{{ selectedFailedFiles }} 个失败</span>
               </h4>
               <div class="rounded-lg border border-border/50 bg-background overflow-hidden">
                 <div class="max-h-[200px] overflow-y-auto">
@@ -422,20 +354,14 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
                         <tr v-for="ft in selected.file_tasks" :key="ft.id" 
                             class="hover:bg-muted/50 cursor-pointer transition-colors"
                             @click="onOpenFileTaskDetails(ft)">
-                          <td class="p-2 truncate max-w-[150px]" :title="ft.sourcePath">{{ ft.sourcePath }}</td>
+                          <td class="max-w-[150px] px-2">
+                            <button type="button" class="block min-h-11 w-full cursor-pointer truncate rounded-md text-start focus-visible:outline-2 focus-visible:outline-ring" :title="ft.sourcePath" @click.stop="onOpenFileTaskDetails(ft)">
+                              {{ ft.sourcePath }}
+                            </button>
+                          </td>
                           <td class="p-2 truncate max-w-[150px] hidden sm:table-cell" :title="ft.file_rename">{{ ft.file_rename }}</td>
                           <td class="p-2 text-center">
-                             <div class="flex justify-center" :title="formatFileTaskStatus(ft.file_status)">
-                                <span class="relative flex h-2.5 w-2.5">
-                                   <span class="relative inline-flex rounded-full h-2.5 w-2.5" 
-                                     :class="{
-                                       'bg-green-500': ft.file_status === 'completed',
-                                       'bg-yellow-500': ['pending', 'processing'].includes(ft.file_status),
-                                       'bg-red-500': ['failed', 'cancelled'].includes(ft.file_status)
-                                     }"
-                                   ></span>
-                                </span>
-                             </div>
+                            <TaskStatusBadge v-bind="fileStatusBadge(ft.file_status)" />
                           </td>
                         </tr>
                       </tbody>
@@ -489,18 +415,7 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
              <span class="text-muted-foreground font-medium flex items-center gap-2">
                <Activity class="w-4 h-4" /> 状态
              </span>
-             <span class="flex items-center gap-2">
-                <span class="relative flex h-2.5 w-2.5">
-                   <span class="relative inline-flex rounded-full h-2.5 w-2.5" 
-                     :class="{
-                       'bg-green-500': selectedFileTask?.file_status === 'completed',
-                       'bg-yellow-500': ['pending', 'processing'].includes(selectedFileTask?.file_status || ''),
-                       'bg-red-500': ['failed', 'cancelled'].includes(selectedFileTask?.file_status || '')
-                     }"
-                   ></span>
-                </span>
-                <span class="capitalize font-mono">{{ formatFileTaskStatus(selectedFileTask?.file_status) }}</span>
-             </span>
+             <div><TaskStatusBadge v-bind="fileStatusBadge(selectedFileTask?.file_status)" /></div>
 
              <!-- Update Time -->
              <span class="text-muted-foreground font-medium flex items-center gap-2">
@@ -535,5 +450,5 @@ const onOpenFileTaskDetails = (ft: API.FileTask) => {
         </div>
       </DialogContent>
     </Dialog>
-  </div>
+  </section>
 </template>

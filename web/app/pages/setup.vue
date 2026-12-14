@@ -2,10 +2,15 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import AuthBrand from '@/components/AuthBrand.vue'
+import setupArtwork from '@/assets/img/zongzibay-chan-03.png'
+import DownloaderLogo from '@/components/DownloaderLogo.vue'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
   Loader2,
   Check,
   X,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
@@ -49,16 +54,19 @@ import {
 definePageMeta({ layout: false })
 
 const STEPS = [
-  { id: 'welcome', label: '欢迎', icon: PlayCircle },
-  { id: 'account', label: '账户', icon: User },
-  { id: 'qb', label: '下载器', icon: Download },
-  { id: 'api', label: 'API密钥', icon: KeyRound },
-  { id: 'paths', label: '目录', icon: FolderOpen },
-  { id: 'test', label: '连通性', icon: Globe },
-  { id: 'finish', label: '完成', icon: Check },
+  { id: 'welcome', label: '欢迎', heading: '欢迎使用粽子湾', icon: PlayCircle },
+  { id: 'account', label: '账户', heading: '设置管理员账户', icon: User },
+  { id: 'qb', label: '下载器', heading: '连接下载器', icon: Download },
+  { id: 'api', label: 'API 密钥', heading: '配置服务密钥', icon: KeyRound },
+  { id: 'paths', label: '目录', heading: '设置下载与归档目录', icon: FolderOpen },
+  { id: 'test', label: '连通性', heading: '检查服务连接', icon: Globe },
+  { id: 'finish', label: '完成', heading: '初始化完成', icon: Check },
 ]
 
 const currentStep = ref(0)
+const activeStep = computed(() => STEPS[currentStep.value]!)
+const stepMenu = ref<HTMLDetailsElement>()
+const stepHeading = ref<HTMLHeadingElement>()
 const loading = ref(false)
 const checkingStatus = ref(true)
 const systemInitialized = ref(false)
@@ -76,6 +84,11 @@ const showQbPassword = ref(false)
 const showQbApiKey = ref(false)
 // 下载器后端类型
 type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2'
+const downloaders: Record<DownloaderType, string> = {
+  qbittorrent: 'qBittorrent',
+  transmission: 'Transmission',
+  aria2: 'Aria2',
+}
 const downloaderType = ref<DownloaderType>('qbittorrent')
 const tmHost = ref('')
 const tmUsername = ref('')
@@ -222,16 +235,6 @@ function generateSecretKey() {
   toast.success('JWT 密钥已随机生成')
 }
 
-const particleStyle = (i: number) => ({
-  left: `${Math.sin(i * 137.5) * 45 + 50}%`,
-  top: `${Math.cos(i * 97.3) * 45 + 50}%`,
-  animationDelay: `${(i * 0.7) % 8}s`,
-  animationDuration: `${4 + (i % 3) * 2}s`,
-  width: `${3 + (i % 4)}px`,
-  height: `${3 + (i % 4)}px`,
-  opacity: 0.12 + (i % 5) * 0.04,
-})
-
 async function checkStatus() {
   checkingStatus.value = true
   try {
@@ -274,9 +277,7 @@ async function loadEnvConfig() {
     if (configured.qbApiKey) existingFields.qbApiKey = true
     if (configured.tmdbApiKey) existingFields.tmdbApiKey = true
     if (configured.assrtToken) existingFields.assrtToken = true
-  } catch {
-    // nothing
-  }
+  } catch {}
 }
 
 async function loadExistingConfig() {
@@ -335,9 +336,7 @@ async function loadExistingConfig() {
     if (p.movie_target_path && !movieTargetPath.value) movieTargetPath.value = p.movie_target_path
     if (p.tv_target_path && !tvTargetPath.value) tvTargetPath.value = p.tv_target_path
     if (p.anime_target_path && !animeTargetPath.value) animeTargetPath.value = p.anime_target_path
-  } catch {
-    // nothing
-  }
+  } catch {}
 }
 
 async function nextStep() {
@@ -394,28 +393,7 @@ function prevStep() {
 }
 
 function goToStep(index: number) {
-  // 只允许回到已经走过的步骤或当前步骤，禁止跳过未完成的步骤
-  if (index > currentStep.value) {
-    // 检查是否已经通过了该步骤前的所有必要验证
-    for (let i = currentStep.value + 1; i <= index; i++) {
-      if (i === 1) {
-        if (!username.value.trim()) {
-          toast.error('请先完成账户设置')
-          return
-        }
-        if (!password.value.trim() && !existingFields.password) {
-          toast.error('请先完成账户设置')
-          return
-        }
-      }
-      if (i === 2) {
-        if (!qbTestPassed.value) {
-          toast.error('请先通过 qBittorrent 连通性测试')
-          return
-        }
-      }
-    }
-  }
+  if (index >= currentStep.value || currentStep.value === STEPS.length - 1 || loading.value || applyingDefaults.tmdb) return
   // 进入下载器步骤时重置连通性测试结果（用户可能修改了配置）
   if (index === 2) {
     qbTestPassed.value = false
@@ -423,6 +401,12 @@ function goToStep(index: number) {
   }
   currentStep.value = index
 }
+
+watch(currentStep, () => {
+  if (stepMenu.value) stepMenu.value.open = false
+  window.scrollTo(0, 0)
+  stepHeading.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 const DOWNLOADER_LABEL: Record<string, string> = {
   qbittorrent: 'qBittorrent',
@@ -580,7 +564,7 @@ async function submitSetup() {
       { skipErrorHandler: true },
     )
     toast.success('初始化完成！')
-    goToStep(6)
+    currentStep.value = STEPS.length - 1
   } catch (e: any) {
     toast.error(e.message || '初始化失败')
   } finally {
@@ -607,198 +591,153 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="setup-page">
-    <div class="setup-bg">
-      <div class="grid-overlay" />
-      <div class="glow glow-1" />
-      <div class="glow glow-2" />
-      <div class="glow glow-3" />
-      <div class="particles">
-        <span v-for="i in 20" :key="i" class="particle" :style="particleStyle(i)" />
-      </div>
-    </div>
-
-    <div v-if="checkingStatus" class="relative z-10 flex flex-col items-center gap-4">
+  <div class="setup-page bg-background">
+    <div v-if="checkingStatus" class="setup-status">
       <Loader2 class="w-8 h-8 animate-spin text-primary" />
       <p class="text-muted-foreground">正在检查系统状态...</p>
     </div>
 
-    <div v-else-if="systemInitialized" class="relative z-10 flex flex-col items-center gap-4 text-center px-6">
-      <div class="logo-icon status-ok">
+    <div v-else-if="systemInitialized" class="setup-status">
+      <div class="status-icon">
         <Check class="w-6 h-6" />
       </div>
       <h1 class="text-2xl font-bold">系统已完成初始化</h1>
       <p class="text-muted-foreground">即将跳转到登录页面...</p>
     </div>
 
-    <div v-else class="relative z-10 w-full max-w-[640px] mx-auto px-4 sm:px-6">
-      <div class="text-center mb-6">
-        <div class="logo-wrapper">
-          <div class="logo-ring logo-ring-outer" />
-          <div class="logo-ring logo-ring-inner" />
-          <div class="logo-icon">
-            <ShieldCheck class="w-6 h-6" />
+    <div v-else class="setup-workspace">
+      <AuthBrand compact :artwork="showZongzibayChan ? setupArtwork : undefined">
+        <nav class="setup-steps" aria-label="初始化步骤">
+          <button
+            v-for="(step, idx) in STEPS"
+            :key="step.id"
+            type="button"
+            class="setup-step"
+            :disabled="idx >= currentStep || currentStep === STEPS.length - 1 || loading || applyingDefaults.tmdb"
+            :aria-current="idx === currentStep ? 'step' : undefined"
+            @click="goToStep(idx)"
+          >
+            <component :is="step.icon" class="size-4 shrink-0" aria-hidden="true" />
+            <span>{{ step.label }}</span>
+            <Check v-if="idx < currentStep" class="ms-auto size-4" aria-hidden="true" />
+          </button>
+        </nav>
+      </AuthBrand>
+
+      <main class="setup-main">
+        <header class="setup-header">
+          <div class="setup-progress-label">
+            <p class="text-sm font-medium text-muted-foreground">初始化</p>
+            <span class="text-sm font-medium tabular-nums text-muted-foreground">{{ currentStep + 1 }} / {{ STEPS.length }}</span>
           </div>
-        </div>
-        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-foreground mt-5">ZongziBay 初始化</h1>
-        <p class="text-muted-foreground mt-2 text-sm leading-relaxed">
-          {{ currentStep === 0 ? '欢迎使用粽子湾！让我们完成几步初始配置' : STEPS[currentStep].label }}
-        </p>
-        <div class="divider-line" />
-      </div>
-
-      <div class="steps-indicator">
-        <button
-          v-for="(step, idx) in STEPS.slice(0, -1)"
-          :key="step.id"
-          class="step-dot"
-          :class="{ active: idx <= currentStep, current: idx === currentStep }"
-          @click="goToStep(idx)"
-        >
-          <span class="step-num">{{ idx + 1 }}</span>
-          <span class="step-label">{{ step.label }}</span>
-        </button>
-      </div>
-
-      <div class="setup-card">
-        <div class="card-shine" />
-
+          <details ref="stepMenu" class="setup-step-menu">
+            <summary>
+              <component :is="activeStep.icon" class="size-4 text-primary" aria-hidden="true" />
+              <span>{{ activeStep.label }}</span>
+              <span class="ms-auto tabular-nums text-muted-foreground">{{ currentStep + 1 }} / {{ STEPS.length }}</span>
+              <ChevronDown class="setup-menu-arrow size-4 text-muted-foreground" aria-hidden="true" />
+            </summary>
+            <nav class="setup-menu-options" aria-label="初始化步骤">
+              <Button
+                v-for="(step, idx) in STEPS"
+                :key="step.id"
+                variant="outline"
+                class="h-11 justify-start"
+                :disabled="idx >= currentStep || currentStep === STEPS.length - 1 || loading || applyingDefaults.tmdb"
+                :aria-current="idx === currentStep ? 'step' : undefined"
+                @click="goToStep(idx)"
+              >
+                <component :is="step.icon" aria-hidden="true" />{{ step.label }}
+              </Button>
+            </nav>
+          </details>
+          <div class="setup-progress" role="progressbar" aria-label="初始化进度" :aria-valuenow="currentStep + 1" :aria-valuemax="STEPS.length" :aria-valuemin="1">
+            <span v-for="(step, idx) in STEPS" :key="step.id" :class="{ 'is-filled': idx <= currentStep }" />
+          </div>
+        </header>
+      <div :key="currentStep" class="setup-content">
+        <h1 ref="stepHeading" class="setup-heading" tabindex="-1">{{ activeStep.heading }}</h1>
         <!-- 欢迎 -->
-        <div v-if="currentStep === 0" class="space-y-5">
-          <div class="text-center py-2">
-            <div class="welcome-icon-wrapper">
-              <PlayCircle class="w-10 h-10 text-primary" />
-            </div>
-            <h2 class="text-lg font-semibold mt-3">欢迎使用粽子湾</h2>
-            <p class="text-sm text-muted-foreground mt-2 leading-relaxed">
-              粽子湾是一款集搜索、下载、整理于一体的媒体管理工具。<br />
-              在开始之前，需要完成以下几项基本配置。
-            </p>
-            <div class="mt-5 space-y-2 text-left text-sm text-muted-foreground">
-              <div class="flex items-start gap-2.5">
-                <span class="text-primary font-bold mt-0.5 shrink-0">1.</span>
-                <span>设置管理员账户和密码</span>
-              </div>
-              <div class="flex items-start gap-2.5">
-                <span class="text-primary font-bold mt-0.5 shrink-0">2.</span>
-                <span>配置下载器连接（qBittorrent / Transmission / Aria2）</span>
-              </div>
-              <div class="flex items-start gap-2.5">
-                <span class="text-primary font-bold mt-0.5 shrink-0">3.</span>
-                <span>填写 TMDB 和 ASSRT API 密钥</span>
-              </div>
-              <div class="flex items-start gap-2.5">
-                <span class="text-primary font-bold mt-0.5 shrink-0">4.</span>
-                <span>设置下载与归档目录</span>
-              </div>
-              <div class="flex items-start gap-2.5">
-                <span class="text-primary font-bold mt-0.5 shrink-0">5.</span>
-                <span>测试各项服务连通性</span>
-              </div>
-            </div>
+        <div v-if="currentStep === 0" class="setup-welcome">
+          <p class="leading-relaxed text-muted-foreground">准备好管理员账户、下载器地址和归档目录，即可开始配置。</p>
+          <div class="setup-downloaders" aria-label="支持的下载器">
+            <span v-for="(label, type) in downloaders" :key="type">
+              <DownloaderLogo :downloader="type" class="size-6" />{{ label }}
+            </span>
           </div>
-          <Button class="setup-btn" @click="nextStep">
-            开始配置 <ArrowRight class="w-4 h-4 ml-1.5" />
+          <Button class="setup-primary setup-welcome-button h-11" @click="nextStep">
+            开始配置 <ArrowRight class="size-4" />
           </Button>
         </div>
 
         <!-- 账户 -->
         <div v-if="currentStep === 1" class="space-y-4">
-          <p class="text-xs text-red-500/80">* 账号为必填项，请设置管理员账户和密码</p>
           <div class="space-y-1.5">
             <Label for="su" class="text-sm font-medium text-foreground/75">用户名 <span class="text-red-500">*</span></Label>
             <div class="input-wrapper">
               <User class="input-icon" />
-              <Input id="su" v-model="username" placeholder="设置管理员用户名" autocomplete="off" class="input-field" />
+              <Input control-size="lg" id="su" v-model="username" placeholder="设置管理员用户名" autocomplete="username" class="input-field" aria-required="true" />
             </div>
           </div>
           <div class="space-y-1.5">
             <Label for="sp" class="text-sm font-medium text-foreground/75">登录密码 <span class="text-red-500">*</span></Label>
             <div class="input-wrapper">
               <KeyRound class="input-icon" />
-              <Input id="sp" v-model="password" :type="showPassword ? 'text' : 'password'" :placeholder="existingFields.password ? '已配置，留空则保持不变' : '设置管理员密码'" autocomplete="new-password" class="input-field" />
-              <button type="button" class="password-toggle" @click="showPassword = !showPassword">
+              <Input control-size="lg" id="sp" v-model="password" :type="showPassword ? 'text' : 'password'" :placeholder="existingFields.password ? '已配置，留空则保持不变' : '设置管理员密码'" autocomplete="new-password" class="input-field" :aria-required="!existingFields.password" />
+              <button type="button" class="password-toggle" :aria-label="showPassword ? '隐藏密码' : '显示密码'" @click="showPassword = !showPassword">
                 <Eye v-if="!showPassword" class="w-4 h-4" />
                 <EyeOff v-else class="w-4 h-4" />
               </button>
             </div>
-            <p class="text-xs text-muted-foreground/60 mt-1.5">如通过 Docker 环境变量注入，字段会标记为已配置，留空即保持不变</p>
           </div>
           <div class="space-y-1.5">
             <Label for="sk" class="text-sm font-medium text-foreground/75">JWT 密钥 <span class="text-red-500">*</span></Label>
             <div class="flex gap-2">
               <div class="input-wrapper flex-1">
                 <ShieldCheck class="input-icon" />
-                <Input id="sk" v-model="secretKey" :type="showSecretKey ? 'text' : 'password'" placeholder="点击右侧随机生成" autocomplete="off" class="input-field" />
-                <button type="button" class="password-toggle" @click="showSecretKey = !showSecretKey">
+                <Input control-size="lg" id="sk" v-model="secretKey" :type="showSecretKey ? 'text' : 'password'" placeholder="至少 16 个字符" autocomplete="off" class="input-field" aria-required="true" />
+                <button type="button" class="password-toggle" :aria-label="showSecretKey ? '隐藏密钥' : '显示密钥'" @click="showSecretKey = !showSecretKey">
                   <Eye v-if="!showSecretKey" class="w-4 h-4" />
                   <EyeOff v-else class="w-4 h-4" />
                 </button>
               </div>
               <Button
-                size="default"
+                size="lg"
                 variant="outline"
-                class="shrink-0 h-[44px]"
+                class="h-11 shrink-0"
                 @click="generateSecretKey"
               >
-                <RefreshCw class="w-4 h-4 mr-1" />
+                <RefreshCw class="size-4" />
                 随机生成
               </Button>
             </div>
-            <p class="text-xs text-muted-foreground/60 mt-1.5">用于 JWT Token 签名，部署前务必修改此密钥，确保系统安全</p>
           </div>
-          <div class="flex items-center justify-between pt-3 border-t border-border/50">
-            <div>
-              <span class="text-sm font-medium text-foreground/75">显示粽子娘</span>
-              <p class="text-xs text-muted-foreground/60 mt-0.5">关闭后右下角粽子娘图片将隐藏</p>
-            </div>
+          <label class="flex min-h-11 cursor-pointer items-center justify-between border-t border-border pt-2 text-sm font-medium">
+            显示粽子娘
             <button
               type="button"
-              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200"
-              :class="showZongzibayChan ? 'bg-primary' : 'bg-muted-foreground/30'"
+              role="switch"
+              aria-label="显示粽子娘"
+              :aria-checked="showZongzibayChan"
+              class="setup-toggle"
               @click="setShowChan(!showZongzibayChan)"
             >
-              <span
-                class="pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-lg transform transition-transform duration-200"
-                :class="showZongzibayChan ? 'translate-x-5' : 'translate-x-0'"
-              />
+              <span />
             </button>
-          </div>
+          </label>
         </div>
 
         <!-- 下载器后端 -->
         <div v-if="currentStep === 2" class="space-y-4">
-          <p class="text-xs text-red-500/80">* 下载器为必填项，请选择后端类型、填写连接信息并通过连通性测试</p>
-
           <!-- 后端类型选择 -->
           <div class="space-y-1.5">
-            <Label class="text-sm font-medium text-foreground/75">下载器类型 <span class="text-red-500">*</span></Label>
-            <div class="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                class="rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer"
-                :class="downloaderType === 'qbittorrent' ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted'"
-                @click="downloaderType = 'qbittorrent'"
-              >
-                qBittorrent
-              </button>
-              <button
-                type="button"
-                class="rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer"
-                :class="downloaderType === 'transmission' ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted'"
-                @click="downloaderType = 'transmission'"
-              >
-                Transmission
-              </button>
-              <button
-                type="button"
-                class="rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer"
-                :class="downloaderType === 'aria2' ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted'"
-                @click="downloaderType = 'aria2'"
-              >
-                Aria2
-              </button>
-            </div>
+            <Label id="setup-downloader-label">下载器类型 <span class="text-destructive">*</span></Label>
+            <RadioGroup v-model="downloaderType" aria-labelledby="setup-downloader-label" class="grid-cols-1 gap-2 sm:grid-cols-3">
+              <RadioGroupItem v-for="(label, type) in downloaders" :key="type" :value="type" variant="card">
+                <DownloaderLogo :downloader="type" />
+                <span class="min-w-0 truncate">{{ label }}</span>
+              </RadioGroupItem>
+            </RadioGroup>
           </div>
 
           <!-- qBittorrent 表单 -->
@@ -807,20 +746,16 @@ onMounted(async () => {
               <Label for="qb-host" class="text-sm font-medium text-foreground/75">WebUI 地址 <span class="text-red-500">*</span></Label>
               <div class="input-wrapper">
                 <Server class="input-icon" />
-                <Input id="qb-host" v-model="qbHost" placeholder="http://localhost:8080" class="input-field" />
+                <Input control-size="lg" id="qb-host" v-model="qbHost" placeholder="http://localhost:8080" class="input-field" />
               </div>
             </div>
-            <div class="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2.5 space-y-1">
-              <p class="text-xs font-medium text-foreground/85">认证方式二选一（填一种即可，无需都填）</p>
-              <p class="text-xs text-muted-foreground/70">方式一：用户名 + 密码；方式二：API Key（需 qBittorrent 5.2.0+）</p>
-            </div>
             <div class="space-y-1.5">
-              <Label class="text-sm font-medium text-foreground/75">方式一：用户名密码</Label>
+              <Label class="text-sm font-medium text-foreground/75">用户名与密码</Label>
               <div class="grid grid-cols-2 gap-2">
-                <Input v-model="qbUsername" placeholder="用户名" class="input-field !pl-3" />
+                <Input control-size="lg" v-model="qbUsername" aria-label="qBittorrent 用户名" placeholder="用户名" class="input-field !pl-3" />
                 <div class="input-wrapper">
-                  <Input v-model="qbPassword" :type="showQbPassword ? 'text' : 'password'" :placeholder="existingFields.qbPassword ? '已配置，留空则保持不变' : '密码'" class="input-field !pl-3 !pr-8" />
-                  <button type="button" class="password-toggle" @click="showQbPassword = !showQbPassword">
+                  <Input control-size="lg" v-model="qbPassword" aria-label="qBittorrent 密码" :type="showQbPassword ? 'text' : 'password'" :placeholder="existingFields.qbPassword ? '已配置，留空则保持不变' : '密码'" class="input-field !pl-3" />
+                  <button type="button" class="password-toggle" :aria-label="showQbPassword ? '隐藏密码' : '显示密码'" @click="showQbPassword = !showQbPassword">
                     <Eye v-if="!showQbPassword" class="w-4 h-4" />
                     <EyeOff v-else class="w-4 h-4" />
                   </button>
@@ -833,11 +768,11 @@ onMounted(async () => {
               <div class="flex-1 h-px bg-border" />
             </div>
             <div class="space-y-1.5">
-              <Label for="qb-api" class="text-sm font-medium text-foreground/75">方式二：API Key <span class="text-xs text-muted-foreground/60">(qB 5.2.0+)</span></Label>
+              <Label for="qb-api" class="text-sm font-medium text-foreground/75">API Key <span class="text-xs text-muted-foreground">(qB 5.2.0+)</span></Label>
               <div class="input-wrapper">
                 <KeyRound class="input-icon" />
-                <Input id="qb-api" v-model="qbApiKey" :type="showQbApiKey ? 'text' : 'password'" :placeholder="existingFields.qbApiKey ? '已配置，留空则保持不变' : 'qBittorrent API Key'" class="input-field" />
-                <button type="button" class="password-toggle" @click="showQbApiKey = !showQbApiKey">
+                <Input control-size="lg" id="qb-api" v-model="qbApiKey" :type="showQbApiKey ? 'text' : 'password'" :placeholder="existingFields.qbApiKey ? '已配置，留空则保持不变' : 'qBittorrent API Key'" class="input-field" />
+                <button type="button" class="password-toggle" :aria-label="showQbApiKey ? '隐藏 API Key' : '显示 API Key'" @click="showQbApiKey = !showQbApiKey">
                   <Eye v-if="!showQbApiKey" class="w-4 h-4" />
                   <EyeOff v-else class="w-4 h-4" />
                 </button>
@@ -851,14 +786,14 @@ onMounted(async () => {
               <Label for="tm-host" class="text-sm font-medium text-foreground/75">RPC 地址 <span class="text-red-500">*</span></Label>
               <div class="input-wrapper">
                 <Server class="input-icon" />
-                <Input id="tm-host" v-model="tmHost" placeholder="http://localhost:9091" class="input-field" />
+                <Input control-size="lg" id="tm-host" v-model="tmHost" placeholder="http://localhost:9091" class="input-field" />
               </div>
             </div>
             <div class="grid grid-cols-2 gap-2">
-              <Input v-model="tmUsername" placeholder="用户名（可选）" class="input-field !pl-3" />
+              <Input control-size="lg" v-model="tmUsername" placeholder="用户名（可选）" class="input-field !pl-3" />
               <div class="input-wrapper">
-                <Input v-model="tmPassword" :type="showTmPassword ? 'text' : 'password'" :placeholder="existingFields.tmPassword ? '已配置，留空则保持不变' : '密码（可选）'" class="input-field !pl-3 !pr-8" />
-                <button type="button" class="password-toggle" @click="showTmPassword = !showTmPassword">
+                <Input control-size="lg" v-model="tmPassword" :type="showTmPassword ? 'text' : 'password'" :placeholder="existingFields.tmPassword ? '已配置，留空则保持不变' : '密码（可选）'" class="input-field !pl-3" />
+                <button type="button" class="password-toggle" :aria-label="showTmPassword ? '隐藏密码' : '显示密码'" @click="showTmPassword = !showTmPassword">
                   <Eye v-if="!showTmPassword" class="w-4 h-4" />
                   <EyeOff v-else class="w-4 h-4" />
                 </button>
@@ -872,15 +807,15 @@ onMounted(async () => {
               <Label for="aria-host" class="text-sm font-medium text-foreground/75">RPC 地址 <span class="text-red-500">*</span></Label>
               <div class="input-wrapper">
                 <Server class="input-icon" />
-                <Input id="aria-host" v-model="aria2Host" placeholder="http://localhost:6800" class="input-field" />
+                <Input control-size="lg" id="aria-host" v-model="aria2Host" placeholder="http://localhost:6800" class="input-field" />
               </div>
             </div>
             <div class="space-y-1.5">
               <Label for="aria-secret" class="text-sm font-medium text-foreground/75">RPC Secret <span class="text-xs text-muted-foreground/60">(rpc-secret，可选)</span></Label>
               <div class="input-wrapper">
                 <KeyRound class="input-icon" />
-                <Input id="aria-secret" v-model="aria2Secret" :type="showAria2Secret ? 'text' : 'password'" :placeholder="existingFields.aria2Secret ? '已配置，留空则保持不变' : 'rpc-secret'" class="input-field" />
-                <button type="button" class="password-toggle" @click="showAria2Secret = !showAria2Secret">
+                <Input control-size="lg" id="aria-secret" v-model="aria2Secret" :type="showAria2Secret ? 'text' : 'password'" :placeholder="existingFields.aria2Secret ? '已配置，留空则保持不变' : 'rpc-secret'" class="input-field" />
+                <button type="button" class="password-toggle" :aria-label="showAria2Secret ? '隐藏 RPC Secret' : '显示 RPC Secret'" @click="showAria2Secret = !showAria2Secret">
                   <Eye v-if="!showAria2Secret" class="w-4 h-4" />
                   <EyeOff v-else class="w-4 h-4" />
                 </button>
@@ -892,7 +827,7 @@ onMounted(async () => {
           <!-- 连通性测试 -->
           <div class="pt-2 border-t border-border/50">
             <div class="flex items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="testingQb" :class="{ '!bg-red-600 !text-white !border-red-600 hover:!bg-red-700': !qbTestPassed && !testingQb }" @click="testQbConnection">
+              <Button variant="outline" class="h-11" :disabled="testingQb" @click="testQbConnection">
                 <Loader2 v-if="testingQb" class="w-4 h-4 mr-1.5 animate-spin" />
                 <RefreshCw v-else class="w-4 h-4 mr-1.5" />
                 {{ testingQb ? '测试中…' : '测试连接' }}
@@ -906,19 +841,11 @@ onMounted(async () => {
                 <span class="truncate max-w-[200px]">{{ qbTestMessage }}</span>
               </div>
             </div>
-            <p v-if="qbTestPassed" class="text-xs text-muted-foreground/60 mt-1">连通性测试通过，可以继续下一步</p>
           </div>
         </div>
 
         <!-- API Keys -->
-        <div v-if="currentStep === 3" class="space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-xs text-muted-foreground">配置各服务的 API 密钥；TMDB 为必填，否则无法使用搜索、元数据等基础服务</p>
-            <Button size="xs" variant="ghost" class="text-xs h-7 px-2 text-muted-foreground hover:text-foreground shrink-0" @click="resetApiDefaults">
-              <RefreshCw class="w-3 h-3 mr-1" />恢复默认
-            </Button>
-          </div>
-
+        <div v-if="currentStep === 3" class="setup-api space-y-4">
           <!-- TMDB -->
           <div class="space-y-3 border border-border/60 rounded-lg p-4">
             <div class="flex items-center justify-between">
@@ -930,25 +857,21 @@ onMounted(async () => {
                 获取教程 <ExternalLink class="w-3 h-3" />
               </a>
             </div>
-            <p class="text-xs text-muted-foreground/80 -mt-1">用于影视搜索与元数据识别；未配置将无法使用基础服务。未填写时点下一步会自动写入项目默认密钥。</p>
+            <p class="text-sm text-muted-foreground">用于影视搜索和识别。留空时使用项目默认密钥。</p>
             <div class="space-y-1.5">
-              <Label class="text-xs">API Key</Label>
+              <Label for="setup-tmdb-key">API Key</Label>
               <div class="flex gap-2">
                 <div class="input-wrapper flex-1">
-                  <Input v-model="tmdbApiKey" :type="showTmdbKey ? 'text' : 'password'" :placeholder="existingFields.tmdbApiKey ? '已配置，留空则保持不变' : '从 tmdb.org 获取'" class="input-field !pl-3 !text-xs" />
-                  <button type="button" class="password-toggle" @click="showTmdbKey = !showTmdbKey">
+                  <Input id="setup-tmdb-key" v-model="tmdbApiKey" :type="showTmdbKey ? 'text' : 'password'" :placeholder="existingFields.tmdbApiKey ? '已配置，留空则保持不变' : '从 tmdb.org 获取'" class="input-field !pl-3" />
+                  <button type="button" class="password-toggle" :aria-label="showTmdbKey ? '隐藏 TMDB 密钥' : '显示 TMDB 密钥'" @click="showTmdbKey = !showTmdbKey">
                     <Eye v-if="!showTmdbKey" class="w-3.5 h-3.5" />
                     <EyeOff v-else class="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <Button size="sm" variant="outline" class="shrink-0 h-[44px]" :disabled="applyingDefaults.tmdb || applyingDefaults.assrt" @click="applyDefaultTmdbKey">
+                <Button size="lg" variant="outline" class="h-11 shrink-0" :disabled="applyingDefaults.tmdb || applyingDefaults.assrt" @click="applyDefaultTmdbKey">
                   {{ applyingDefaults.tmdb ? '应用中…' : '使用默认' }}
                 </Button>
               </div>
-            </div>
-            <div class="space-y-1">
-              <Label class="text-xs">API 域名</Label>
-              <Input v-model="tmdbApiDomain" placeholder="https://api.themoviedb.org" class="input-field !pl-3 !text-xs" />
             </div>
           </div>
 
@@ -964,51 +887,50 @@ onMounted(async () => {
               </a>
             </div>
             <div class="space-y-1.5">
-              <Label class="text-xs">Token</Label>
+              <Label for="setup-assrt-token">Token</Label>
               <div class="flex gap-2">
                 <div class="input-wrapper flex-1">
-                  <Input v-model="assrtToken" :type="showAssrtToken ? 'text' : 'password'" :placeholder="existingFields.assrtToken ? '已配置，留空则保持不变' : '从 assrt.net 获取'" class="input-field !pl-3 !text-xs" />
-                  <button type="button" class="password-toggle" @click="showAssrtToken = !showAssrtToken">
+                  <Input id="setup-assrt-token" v-model="assrtToken" :type="showAssrtToken ? 'text' : 'password'" :placeholder="existingFields.assrtToken ? '已配置，留空则保持不变' : '从 assrt.net 获取'" class="input-field !pl-3" />
+                  <button type="button" class="password-toggle" :aria-label="showAssrtToken ? '隐藏 ASSRT 令牌' : '显示 ASSRT 令牌'" @click="showAssrtToken = !showAssrtToken">
                     <Eye v-if="!showAssrtToken" class="w-3.5 h-3.5" />
                     <EyeOff v-else class="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <Button size="sm" variant="outline" class="shrink-0 h-[44px]" :disabled="applyingDefaults.assrt || applyingDefaults.tmdb" @click="applyDefaultAssrtKey">
+                <Button size="lg" variant="outline" class="h-11 shrink-0" :disabled="applyingDefaults.assrt || applyingDefaults.tmdb" @click="applyDefaultAssrtKey">
                   {{ applyingDefaults.assrt ? '应用中…' : '使用默认' }}
                 </Button>
               </div>
             </div>
-            <div class="space-y-1">
-              <Label class="text-xs">API 地址</Label>
-              <Input v-model="assrtBaseUrl" class="input-field !pl-3 !text-xs" />
-            </div>
           </div>
 
-          <!-- PirateBay -->
-          <div class="space-y-3 border border-border/60 rounded-lg p-4">
-            <div class="flex items-center gap-2">
-              <Globe class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium text-foreground/75">海盗湾 (PirateBay)</span>
+          <details class="setup-endpoints">
+            <summary>
+              <Server class="size-4 text-primary" aria-hidden="true" />
+              <span>服务地址</span>
+              <ChevronDown class="setup-menu-arrow ms-auto size-4 text-muted-foreground" aria-hidden="true" />
+            </summary>
+            <div class="grid gap-3 p-4 sm:grid-cols-2">
+              <div class="space-y-1">
+                <Label for="setup-tmdb-domain">TMDB</Label>
+                <Input id="setup-tmdb-domain" v-model="tmdbApiDomain" />
+              </div>
+              <div class="space-y-1">
+                <Label for="setup-assrt-url">ASSRT 字幕</Label>
+                <Input id="setup-assrt-url" v-model="assrtBaseUrl" />
+              </div>
+              <div class="space-y-1">
+                <Label for="setup-piratebay-url">海盗湾</Label>
+                <Input id="setup-piratebay-url" v-model="piratebayUrl" />
+              </div>
+              <div class="space-y-1">
+                <Label for="setup-anime-url">动漫花园</Label>
+                <Input id="setup-anime-url" v-model="animeGardenUrl" />
+              </div>
+              <Button variant="outline" class="h-11 justify-self-start" @click="resetApiDefaults">
+                <RefreshCw class="size-4" aria-hidden="true" />恢复默认
+              </Button>
             </div>
-            <p class="text-xs text-muted-foreground/60">公开 API，无需额外申请密钥，保持默认即可</p>
-            <div class="space-y-1">
-              <Label class="text-xs">API 地址</Label>
-              <Input v-model="piratebayUrl" class="input-field !pl-3 !text-xs" />
-            </div>
-          </div>
-
-          <!-- Anime Garden -->
-          <div class="space-y-3 border border-border/60 rounded-lg p-4">
-            <div class="flex items-center gap-2">
-              <Tv class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium text-foreground/75">动漫花园 (Anime Garden)</span>
-            </div>
-            <p class="text-xs text-muted-foreground/60">公开 API，无需额外申请密钥，保持默认即可</p>
-            <div class="space-y-1">
-              <Label class="text-xs">API 地址</Label>
-              <Input v-model="animeGardenUrl" class="input-field !pl-3 !text-xs" />
-            </div>
-          </div>
+          </details>
         </div>
 
         <!-- 项目目录 -->
@@ -1027,15 +949,15 @@ onMounted(async () => {
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="space-y-1 sm:col-span-2">
                 <Label class="text-xs">下载根路径</Label>
-                <Input v-model="downloadRootPath" placeholder="留空即不补全前缀" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="downloadRootPath" placeholder="留空即不补全前缀" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1 sm:col-span-2">
                 <Label class="text-xs">归档根路径</Label>
-                <Input v-model="targetRootPath" placeholder="留空即不补全前缀" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="targetRootPath" placeholder="留空即不补全前缀" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1 sm:col-span-2">
                 <Label class="text-xs">回退根路径</Label>
-                <Input v-model="rootPath" placeholder="未配上面两个时回退用" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="rootPath" placeholder="未配上面两个时回退用" class="input-field !pl-3 !text-xs" />
               </div>
             </div>
           </div>
@@ -1050,23 +972,23 @@ onMounted(async () => {
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="space-y-1">
                 <Label class="text-xs">默认</Label>
-                <Input v-model="defaultDownloadPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="defaultDownloadPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">电影</Label>
-                <Input v-model="movieDownloadPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="movieDownloadPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">剧集</Label>
-                <Input v-model="tvDownloadPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="tvDownloadPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">番剧</Label>
-                <Input v-model="animeDownloadPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="animeDownloadPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1 sm:col-span-2">
                 <Label class="text-xs">临时</Label>
-                <Input v-model="tempDownloadPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="tempDownloadPath" class="input-field !pl-3 !text-xs" />
               </div>
             </div>
           </div>
@@ -1081,19 +1003,19 @@ onMounted(async () => {
             <div class="grid gap-3 sm:grid-cols-2">
               <div class="space-y-1">
                 <Label class="text-xs">默认</Label>
-                <Input v-model="defaultTargetPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="defaultTargetPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">电影</Label>
-                <Input v-model="movieTargetPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="movieTargetPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">剧集</Label>
-                <Input v-model="tvTargetPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="tvTargetPath" class="input-field !pl-3 !text-xs" />
               </div>
               <div class="space-y-1">
                 <Label class="text-xs">番剧</Label>
-                <Input v-model="animeTargetPath" class="input-field !pl-3 !text-xs" />
+                <Input control-size="lg" v-model="animeTargetPath" class="input-field !pl-3 !text-xs" />
               </div>
             </div>
           </div>
@@ -1126,7 +1048,7 @@ onMounted(async () => {
               </div>
             </div>
           </div>
-          <Button class="setup-btn" :disabled="testing" @click="runTests">
+          <Button class="setup-primary h-11" :disabled="testing" @click="runTests">
             <Loader2 v-if="testing" class="w-4 h-4 mr-2 animate-spin" />
             <RefreshCw v-else class="w-4 h-4 mr-2" />
             {{ testing ? '测试中...' : '开始测试' }}
@@ -1135,37 +1057,32 @@ onMounted(async () => {
         </div>
 
         <!-- 完成 -->
-        <div v-if="currentStep === 6" class="space-y-5 text-center">
+        <div v-if="currentStep === 6" class="space-y-5">
           <div class="finish-icon-wrapper">
             <Check class="w-10 h-10 text-green-500" />
           </div>
-          <div>
-            <h2 class="text-lg font-semibold">初始化完成</h2>
-            <p class="text-sm text-muted-foreground mt-2 leading-relaxed">系统已配置完毕，请使用设置的用户名和密码登录</p>
-          </div>
-          <Button class="setup-btn" @click="navigateTo('/login')">
+          <p class="text-sm leading-relaxed text-muted-foreground">请使用刚设置的管理员账户登录。</p>
+          <Button class="setup-primary h-11" @click="navigateTo('/login')">
             前往登录 <ArrowRight class="w-4 h-4 ml-1.5" />
           </Button>
         </div>
       </div>
 
-      <div v-if="currentStep > 0 && currentStep < 6" class="flex items-center justify-between mt-5">
-        <Button variant="outline" size="sm" @click="prevStep"><ChevronLeft class="w-4 h-4 mr-1" />上一步</Button>
-        <Button v-if="currentStep === 5" size="sm" :disabled="loading" @click="submitSetup">
+      <div v-if="currentStep > 0 && currentStep < 6" class="mt-6 flex items-center justify-between gap-3 border-t border-border pt-4">
+        <Button variant="outline" class="h-11" :disabled="loading || applyingDefaults.tmdb" @click="prevStep"><ChevronLeft class="w-4 h-4 mr-1" />上一步</Button>
+        <Button v-if="currentStep === 5" class="setup-primary h-11" :disabled="loading" @click="submitSetup">
           <Loader2 v-if="loading" class="w-4 h-4 mr-1.5 animate-spin" />
           {{ loading ? '初始化中...' : '完成初始化' }}
         </Button>
-        <Button v-else-if="currentStep < 5" size="sm" :disabled="applyingDefaults.tmdb" @click="nextStep">
+        <Button v-else-if="currentStep < 5" class="setup-primary h-11" :disabled="applyingDefaults.tmdb" @click="nextStep">
           <Loader2 v-if="applyingDefaults.tmdb && currentStep === 3" class="w-4 h-4 mr-1.5 animate-spin" />
           {{ applyingDefaults.tmdb && currentStep === 3 ? '配置中…' : '下一步' }}
           <ChevronRight v-if="!(applyingDefaults.tmdb && currentStep === 3)" class="w-4 h-4 ml-1" />
         </Button>
       </div>
 
-      <p class="text-center text-xs text-muted-foreground/40 mt-6 tracking-wider">&copy; ZongziBay {{ new Date().getFullYear() }}</p>
+      </main>
     </div>
-
-    <img v-if="showZongzibayChan" src="~/assets/img/zongzibay-chan-03.png" alt="zongzibay-chan" class="character-img" />
 
     <!-- 默认密钥确认对话框 -->
     <Dialog v-model:open="showDefaultKeyDialog">
@@ -1237,62 +1154,232 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.setup-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; background: var(--background); color: var(--foreground); }
-.setup-bg { position: absolute; inset: 0; pointer-events: none; }
-.grid-overlay { position: absolute; inset: 0; background-size: 40px 40px; background-image: linear-gradient(to right, rgba(0, 0, 0, 0.04) 1px, transparent 1px), linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 1px, transparent 1px); mask-image: radial-gradient(ellipse 80% 70% at 50% 50%, black 30%, transparent 100%); -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 50%, black 30%, transparent 100%); }
-.glow { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.5; }
-.glow-1 { width: min(400px, 90vw); height: min(400px, 90vw); background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.15), transparent 70%); top: -10%; left: 50%; transform: translateX(-50%); animation: float-1 8s ease-in-out infinite; }
-.glow-2 { width: min(300px, 70vw); height: min(300px, 70vw); background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.08), transparent 70%); bottom: 10%; left: -5%; animation: float-2 10s ease-in-out infinite; }
-.glow-3 { width: min(250px, 60vw); height: min(250px, 60vw); background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.06), transparent 70%); top: 40%; right: -5%; animation: float-3 12s ease-in-out infinite; }
-.particles { position: absolute; inset: 0; }
-.particle { position: absolute; border-radius: 50%; background: var(--primary); animation: particle-float linear infinite; }
-@keyframes particle-float { 0%, 100% { transform: translateY(0) translateX(0) scale(1); } 25% { transform: translateY(-20px) translateX(8px) scale(1.4); } 50% { transform: translateY(-10px) translateX(-5px) scale(0.8); } 75% { transform: translateY(-25px) translateX(-12px) scale(1.2); } }
-@keyframes float-1 { 0%, 100% { transform: translateX(-50%) translateY(0); } 50% { transform: translateX(-50%) translateY(20px); } }
-@keyframes float-2 { 0%, 100% { transform: translateY(0) translateX(0); } 50% { transform: translateY(-15px) translateX(10px); } }
-@keyframes float-3 { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(15px); } }
-.logo-wrapper { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; }
-.logo-icon { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 14px; background: oklch(0.79 0.18 145 / 0.12); border: 1px solid oklch(0.79 0.18 145 / 0.25); color: var(--primary); box-shadow: 0 0 20px oklch(0.79 0.18 145 / 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
-.logo-icon.status-ok { color: oklch(0.6 0.2 145); background: oklch(0.6 0.2 145 / 0.12); border-color: oklch(0.6 0.2 145 / 0.25); box-shadow: 0 0 20px oklch(0.6 0.2 145 / 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.1); }
-.logo-ring { position: absolute; border-radius: 50%; border: 1px solid oklch(0.79 0.18 145 / 0.15); }
-.logo-ring-outer { width: 72px; height: 72px; animation: ring-pulse 3s ease-in-out infinite; }
-.logo-ring-inner { width: 56px; height: 56px; animation: ring-pulse 3s ease-in-out infinite 0.5s; }
-@keyframes ring-pulse { 0%, 100% { transform: scale(1); opacity: 0.4; } 50% { transform: scale(1.08); opacity: 0.8; } }
-.divider-line { width: 48px; height: 2px; margin: 14px auto 0; border-radius: 1px; background: linear-gradient(90deg, transparent, oklch(0.79 0.18 145 / 0.3), oklch(0.79 0.18 145 / 0.5), oklch(0.79 0.18 145 / 0.3), transparent); }
-.steps-indicator { display: flex; justify-content: center; gap: 10px; margin-bottom: 20px; flex-wrap: nowrap; }
-.step-dot { display: flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 20px; background: var(--muted); border: 1px solid var(--border); font-size: 11px; color: var(--muted-foreground); cursor: pointer; transition: all 0.25s ease; white-space: nowrap; }
-.step-dot:hover { border-color: oklch(0.79 0.18 145 / 0.3); }
-.step-dot.active { background: oklch(0.79 0.18 145 / 0.1); border-color: oklch(0.79 0.18 145 / 0.3); color: var(--primary); }
-.step-dot.current { background: oklch(0.79 0.18 145 / 0.15); border-color: var(--primary); color: var(--primary); font-weight: 600; }
-.step-num { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: var(--muted-foreground); color: var(--muted); font-size: 9px; font-weight: 700; }
-.step-dot.active .step-num { background: var(--primary); color: var(--primary-foreground); }
-.setup-card { position: relative; background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 28px 24px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 8px 32px rgba(0, 0, 0, 0.04), 0 0 0 1px oklch(0.79 0.18 145 / 0.04); backdrop-filter: blur(12px); overflow: hidden; }
-.card-shine { position: absolute; top: 0; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, transparent, oklch(0.79 0.18 145 / 0.3), transparent); }
-.input-wrapper { position: relative; }
+.setup-page {
+  min-height: 100svh;
+  color: var(--foreground);
+  --setup-ink: color-mix(in oklab, var(--primary) 22%, black);
+  --setup-selected: color-mix(in oklab, var(--primary) 58%, var(--foreground));
+}
+.setup-status {
+  display: grid;
+  min-height: 100svh;
+  place-content: center;
+  justify-items: center;
+  gap: 1rem;
+  padding: 1.5rem;
+  text-align: center;
+}
+.status-icon, .finish-icon-wrapper {
+  display: inline-grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 12%, var(--background));
+  border-radius: var(--radius);
+}
+.setup-workspace {
+  min-height: 100svh;
+}
+.setup-main {
+  width: min(100%, 52rem);
+  min-width: 0;
+  margin-inline: auto;
+  padding: 1.25rem clamp(1.125rem, 5vw, 4.5rem) 3rem;
+}
+.setup-progress-label, .setup-steps {
+  display: none;
+}
+.setup-step-menu summary,
+.setup-endpoints summary {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: .625rem;
+  padding-inline: .75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  list-style: none;
+  cursor: pointer;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.setup-step-menu summary::-webkit-details-marker,
+.setup-endpoints summary::-webkit-details-marker { display: none; }
+.setup-step-menu summary:hover,
+.setup-endpoints summary:hover { border-color: var(--ring); }
+.setup-step-menu summary:focus-visible,
+.setup-endpoints summary:focus-visible,
+.password-toggle:focus-visible,
+.setup-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.setup-step-menu[open] .setup-menu-arrow,
+.setup-endpoints[open] .setup-menu-arrow { rotate: 180deg; }
+.setup-menu-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .375rem;
+  margin-top: .5rem;
+}
+.setup-menu-options [aria-current='step'] {
+  opacity: 1;
+  border-color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 12%, var(--background));
+}
+.setup-menu-options [aria-current='step'] { color: var(--setup-selected); }
+.setup-content :deep([data-slot='radio-group-item'][data-state='checked']) { color: var(--setup-selected); }
+.setup-api a { color: var(--setup-selected); }
+.setup-progress {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: .375rem;
+  margin-top: .75rem;
+}
+.setup-progress span {
+  height: .25rem;
+  border-radius: 1rem;
+  background: var(--input);
+  transition: background-color 250ms ease;
+}
+.setup-progress .is-filled { background: var(--primary); }
+.setup-content {
+  margin-top: clamp(1.75rem, 6vw, 4.5rem);
+  animation: setup-step-enter 320ms ease-out both;
+}
+.setup-heading {
+  margin-bottom: 1.5rem;
+  font-size: clamp(1.75rem, 4.5vw, 3.5rem);
+  font-weight: 700;
+  letter-spacing: -.045em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.setup-heading:focus { outline: none; }
+.setup-welcome {
+  display: grid;
+  justify-items: start;
+  gap: 1.75rem;
+}
+.setup-downloaders {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-block: 1px solid var(--border);
+}
+.setup-downloaders > span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .625rem;
+  padding: .875rem .125rem;
+  font-size: clamp(.75rem, 2.8vw, .875rem);
+  font-weight: 600;
+}
+.setup-downloaders > span + span { border-inline-start: 1px solid var(--border); }
+.setup-primary {
+  font-weight: 600;
+}
+.setup-welcome-button {
+  width: 100%;
+  justify-content: space-between;
+}
+.setup-toggle {
+  display: grid;
+  width: 3rem;
+  min-height: 2.75rem;
+  place-items: center;
+  cursor: pointer;
+}
+.setup-toggle span {
+  display: flex;
+  width: 2.75rem;
+  padding: .125rem;
+  border-radius: 1rem;
+  background: var(--muted-foreground);
+  transition: background-color 150ms ease;
+}
+.setup-toggle span::after {
+  content: '';
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: var(--primary-foreground);
+  transition: transform 150ms ease;
+}
+.setup-toggle[aria-checked='true'] span { background: var(--primary); }
+.setup-toggle[aria-checked='true'] span::after { transform: translateX(1.25rem); }
+@media (min-width: 640px) {
+  .setup-downloaders > span { flex-direction: row; padding-block: 1.125rem; }
+  .setup-welcome-button { width: 11rem; }
+}
+@media (min-width: 1024px) {
+  .setup-workspace {
+    display: grid;
+    grid-template-columns: minmax(18rem, 28vw) minmax(0, 1fr);
+  }
+  .setup-workspace > :first-child {
+    position: sticky;
+    top: 0;
+    min-height: 100svh;
+    align-self: start;
+  }
+  .setup-main { padding-top: clamp(2rem, 6vh, 4.5rem); }
+  .setup-content:has(.setup-welcome) { margin-top: clamp(4.5rem, 14vh, 10rem); }
+  .setup-progress-label { display: flex; justify-content: space-between; gap: 1rem; }
+  .setup-step-menu { display: none; }
+  .setup-steps { display: grid; gap: .25rem; position: relative; z-index: 2; }
+  .setup-step {
+    display: flex;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: .875rem;
+    padding-inline: .875rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    color: var(--setup-ink);
+    font-size: .875rem;
+    text-align: start;
+  }
+  .setup-step:enabled { cursor: pointer; }
+  .setup-step:enabled:hover { background: #fff5; }
+  .setup-step:focus-visible { outline: 2px solid var(--setup-ink); }
+  .setup-step[aria-current='step'] {
+    border-color: #fff9;
+    background: var(--primary-foreground);
+    color: color-mix(in oklab, var(--primary) 56%, black);
+    font-weight: 700;
+  }
+}
+.input-wrapper { position: relative; min-width: 0; }
+.setup-content :deep([data-slot='input']) { height: 2.75rem; }
 .input-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted-foreground); z-index: 1; pointer-events: none; transition: color 0.2s ease; }
-.input-field { padding-left: 36px !important; height: 44px; background: var(--background) !important; border-color: var(--border) !important; border-radius: 10px; font-size: 14px; transition: all 0.25s ease; }
-.input-field:focus { border-color: oklch(0.79 0.18 145 / 0.5) !important; box-shadow: 0 0 0 3px oklch(0.79 0.18 145 / 0.08), 0 0 20px oklch(0.79 0.18 145 / 0.04) !important; }
+.input-field { padding-left: 36px; }
 .input-wrapper:focus-within .input-icon { color: var(--primary); }
-.password-toggle { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); background: none; border: none; cursor: pointer; padding: 2px; z-index: 1; transition: color 0.2s; }
-.password-toggle:hover { color: var(--foreground); }
-.setup-btn { width: 100%; height: 44px; font-size: 15px; font-weight: 600; border-radius: 10px; letter-spacing: 0.02em; background: var(--primary) !important; color: var(--primary-foreground) !important; box-shadow: 0 2px 8px oklch(0.79 0.18 145 / 0.25), 0 0 0 1px oklch(0.79 0.18 145 / 0.15); transition: all 0.3s ease; }
-.setup-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 16px oklch(0.79 0.18 145 / 0.35), 0 0 0 2px oklch(0.79 0.18 145 / 0.2); }
-.setup-btn:active:not(:disabled) { transform: translateY(0) scale(0.98); }
-.setup-btn:disabled { opacity: 0.7; cursor: not-allowed; }
-.welcome-icon-wrapper { display: inline-flex; align-items: center; justify-content: center; width: 64px; height: 64px; border-radius: 16px; background: oklch(0.79 0.18 145 / 0.08); border: 1px solid oklch(0.79 0.18 145 / 0.15); }
-.test-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-radius: 10px; background: var(--muted); border: 1px solid var(--border); transition: all 0.25s ease; }
+.input-wrapper:has(.password-toggle) .input-field { padding-inline-end: 2.75rem; }
+.password-toggle {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  display: grid;
+  width: 2.5rem;
+  place-items: center;
+  border-radius: var(--radius);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.password-toggle:hover {
+  color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+}
+.test-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: 10px 14px; border-radius: 10px; background: var(--muted); border: 1px solid var(--border); transition: background-color 0.25s ease, border-color 0.25s ease; }
 .test-item.success { border-color: oklch(0.6 0.2 145 / 0.3); background: oklch(0.6 0.2 145 / 0.04); }
 .test-item.fail { border-color: oklch(0.6 0.25 25 / 0.3); background: oklch(0.6 0.25 25 / 0.04); }
-.finish-icon-wrapper { display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border-radius: 50%; background: oklch(0.6 0.2 145 / 0.1); border: 2px solid oklch(0.6 0.2 145 / 0.3); box-shadow: 0 0 30px oklch(0.6 0.2 145 / 0.12); animation: finish-pulse 2s ease-in-out infinite; }
-@keyframes finish-pulse { 0%, 100% { transform: scale(1); box-shadow: 0 0 20px oklch(0.6 0.2 145 / 0.12); } 50% { transform: scale(1.05); box-shadow: 0 0 40px oklch(0.6 0.2 145 / 0.2); } }
-.character-img { position: absolute; bottom: 0; right: 0; max-height: 30vh; max-width: 20vw; width: auto; height: auto; object-fit: contain; pointer-events: none; z-index: 5; opacity: 0.85; filter: drop-shadow(0 0 20px rgba(0, 0, 0, 0.05)); }
-@media (max-width: 640px) { .character-img { max-height: 20vh; max-width: 30vw; opacity: 0.4; } .setup-card { padding: 20px 16px; border-radius: 16px; } .step-label { font-size: 10px; } }
-:global(.dark) .grid-overlay { background-image: linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px); }
-:global(.dark) .glow-1 { background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.1), transparent 70%); }
-:global(.dark) .glow-2 { background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.05), transparent 70%); }
-:global(.dark) .glow-3 { background: radial-gradient(circle, oklch(0.79 0.18 145 / 0.04), transparent 70%); }
-:global(.dark) .setup-card { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2), 0 8px 32px rgba(0, 0, 0, 0.15), 0 0 0 1px oklch(0.79 0.18 145 / 0.03); }
-:global(.dark) .logo-icon { background: oklch(0.79 0.18 145 / 0.08); box-shadow: 0 0 20px oklch(0.79 0.18 145 / 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
-:global(.dark) .input-field { background: oklch(0.21 0.01 260 / 0.6) !important; }
-:global(.dark) .input-field:focus { box-shadow: 0 0 0 3px oklch(0.79 0.18 145 / 0.06), 0 0 20px oklch(0.79 0.18 145 / 0.03) !important; }
-:global(.dark) .card-shine { background: linear-gradient(90deg, transparent, oklch(0.79 0.18 145 / 0.2), transparent); }
+@keyframes setup-step-enter { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+  .setup-content { animation: none; }
+  .setup-progress span, .setup-toggle span, .setup-toggle span::after { transition: none; }
+}
 </style>

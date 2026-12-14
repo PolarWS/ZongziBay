@@ -23,6 +23,7 @@ import requests
 
 from app.core.downloader.base import BaseDownloader, DownloaderCapabilities, TorrentFile
 from app.schemas.base import BusinessException, ErrorCode
+from app.core.logging_config import exception_summary
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class TransmissionDownloader(BaseDownloader):
             args = self._rpc("session-get", {"fields": ["version"]})
             return str(args.get("version", "unknown"))
         except Exception as e:
-            logger.error(f"Transmission 获取版本失败: {e}")
+            logger.debug("Transmission 获取版本失败 error=%s", exception_summary(e))
             return "unknown"
 
     def add_torrent(
@@ -174,7 +175,7 @@ class TransmissionDownloader(BaseDownloader):
                 "files": t.get("files", []),
             }
         except Exception as e:
-            logger.error(f"Transmission 获取种子信息失败: {e}")
+            logger.warning("Transmission 获取种子信息失败 hash=%r error=%s", torrent_hash, exception_summary(e))
             return None
 
     def get_torrent_files(self, torrent_hash: str) -> List[Dict[str, Any]]:

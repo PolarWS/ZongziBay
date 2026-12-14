@@ -24,6 +24,7 @@ from app.core.downloader.base import BaseDownloader
 from app.core.downloader.qbittorrent import QBittorrentDownloader
 from app.core.downloader.transmission import TransmissionDownloader
 from app.core.downloader.aria2 import Aria2Downloader
+from app.core.logging_config import exception_summary
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +68,14 @@ class DownloaderManager:
                     password=qb.get("password", "adminadmin"),
                     api_key=qb.get("api_key", "") or "",
                 )
+            backend = self._backend.capabilities.name
+            if self._active != active:
+                logger.info("下载器后端已启用 backend=%s", backend)
+            else:
+                logger.debug("下载器配置已重新加载 backend=%s", backend)
             self._active = active
-            logger.info(f"下载器后端已切换为: {active} ({self._backend.capabilities.name})")
         except Exception as e:
-            logger.error(f"创建下载器后端失败: {e}")
+            logger.warning("初始化下载器失败，回退至 qBittorrent backend=%r error=%s", active, exception_summary(e))
             # 回退到 qBittorrent
             qb = config.get("qbittorrent", {}) or {}
             self._backend = QBittorrentDownloader(

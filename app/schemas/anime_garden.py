@@ -26,7 +26,7 @@ class AnimeGardenResource(BaseModel):
     href: str
     type: str
     magnet: str
-    size: int  # KB
+    size: int  # 字节（上游 /resources 以 bytes 返回，前端按字节展示）
     createdAt: str
     fetchedAt: str
     publisher: Optional[AnimeGardenPublisher] = None

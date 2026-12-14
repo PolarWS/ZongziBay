@@ -1,7 +1,6 @@
 import logging
 import mimetypes
 import os
-import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -9,10 +8,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse, Response
 
+from app.core.logging_config import configure_logging
+
+# 配置与服务模块在导入时会记录初始化信息，MCP 也会尝试配置根日志。
+configure_logging()
+
 from app.api.v1.api import api_router
 from app.core import db
 from app.core.auth_middleware import JWTAuthMiddleware
 from app.core.handlers import CatchAllExceptionMiddleware, register_exception_handlers
+from app.core.update_state import confirm_running_update
+from app.core.version import get_version
 from app.mcp.server import create_mcp_app
 from app.services.task_monitor import task_monitor
 
@@ -34,47 +40,6 @@ def _file_response_with_nocache(filepath: str) -> Response:
     return resp
 mimetypes.add_type("text/css", ".css")
 
-# 配置日志格式。
-# 注意：import mcp 会给 root 安装 RichHandler（仅 %(message)s），必须用 force=True 覆盖。
-_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-_LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
-
-logging.basicConfig(
-    level=logging.INFO,
-    format=_LOG_FORMAT,
-    datefmt=_LOG_DATE_FORMAT,
-    handlers=[logging.StreamHandler(sys.stdout)],
-    force=True,
-)
-
-# uvicorn 日志配置字典 — 统一格式，消除 uvicorn 默认的 INFO:     前缀
-_UVICORN_LOG_CONFIG = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "formatters": {
-        "default": {
-            "format": _LOG_FORMAT,
-            "datefmt": _LOG_DATE_FORMAT,
-        },
-    },
-    "handlers": {
-        "default": {
-            "formatter": "default",
-            "class": "logging.StreamHandler",
-            "stream": "ext://sys.stdout",
-        },
-    },
-    "root": {
-        "level": "INFO",
-        "handlers": ["default"],
-    },
-    "loggers": {
-        "uvicorn": {"handlers": ["default"], "level": "WARNING", "propagate": False},
-        "uvicorn.error": {"handlers": ["default"], "level": "WARNING", "propagate": False},
-        "uvicorn.access": {"handlers": ["default"], "level": "WARNING", "propagate": False},
-    },
-}
-
 logger = logging.getLogger("zongzibay")
 
 
@@ -82,25 +47,16 @@ logger = logging.getLogger("zongzibay")
 root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def get_version():
-    try:
-        version_file = os.path.join(root_dir, "VERSION")
-        if os.path.isfile(version_file):
-            with open(version_file, "r", encoding="utf-8") as f:
-                return f.read().strip()
-    except Exception:
-        pass
-    return "1.0.0"
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 启动：初始化数据库并启动任务监控
-    logger.info(f"ZongziBay v{get_version()} 正在启动...")
+    version = app.version
+    logger.info("ZongziBay v%s 正在启动", version)
     db.init_db()
     db.ensure_api_token_table()
     task_monitor.start()
-    logger.info("服务已就绪，监听 http://127.0.0.1:8000")
+    confirm_running_update(version)
+    logger.info("ZongziBay 服务已就绪 version=%s", version)
     yield
     # 关闭：停止任务监控
     task_monitor.stop()
@@ -154,7 +110,7 @@ try:
     app.mount("/mcp", mcp_app)
     logger.info("MCP Server 已挂载到 /mcp")
 except Exception:
-    logger.warning("MCP Server 挂载失败（可能缺少 mcp 依赖），MCP 功能不可用", exc_info=True)
+    logger.warning("MCP Server 挂载失败，MCP 功能不可用", exc_info=True)
 
 # 静态文件服务配置
 # Nuxt 打包输出目录
@@ -199,4 +155,4 @@ if os.path.isdir(static_dir):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=_UVICORN_LOG_CONFIG)
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=None)

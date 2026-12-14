@@ -31,7 +31,6 @@ const VIDEO_EXTS = new Set([
   '.m4v', '.webm', '.ts', '.rmvb', '.mpg', '.mpeg',
 ])
 
-// V2: 新增 .sup
 const SUB_EXTS = new Set([
   '.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx', '.sup',
 ])
@@ -41,7 +40,7 @@ const MEDIA_EXTS = new Set([...VIDEO_EXTS, ...SUB_EXTS])
 /** 常见分辨率数值，不应被当作集数 */
 const RESOLUTION_NUMBERS = new Set([240, 360, 480, 720, 1080, 1440, 2160])
 
-/** 季号合理范围（V2：支持 S0） */
+/** 季号范围，Season 0 用于 OVA 和特别篇。 */
 const SEASON_MIN = 0
 const SEASON_MAX = 99
 /** 集数合理范围 */
@@ -71,7 +70,7 @@ const SUB_LANG_COMPOUND: Record<string, string> = {
   'JPEN': 'JP+EN', 'ENJP': 'EN+JP', 'KOJP': 'KO+JP', 'JPKO': 'JP+KO',
 }
 
-// V2: 已知字幕组名称，不当作语言码
+// 排除常见字幕组名称，避免误认为语言标记。
 const FANSUB_NAMES = new Set(['DMG', 'DMHY', 'KTXP', 'CASO', 'FLSNOW', 'POPGO', 'LKSUB', 'KNA', 'KISSSUB'])
 
 const SUB_LANG_REGEX = /\[([A-Za-z一-龥]{2,6}(?:\+[A-Za-z一-龥]{2,6})*)\]|\.(cht|chs|sc|tc|jp|jpn|en|eng|ko|kor|jpsc|jptc|scjp|tcjp)\b/gi
@@ -154,13 +153,13 @@ interface SEInfo {
 }
 
 /**
- * 从文本中解析季数。V2: 支持 S0（Season 0）。
+ * 从文本中解析季数。
  */
 function parseSeason(text: string): number | null {
   let m: RegExpMatchArray | null
   let n: number
 
-  // 0. 补丁：中文「第X季」简写
+  // 优先处理中文序数写法。
   if (/第二季/.test(text)) return 2
   if (/第三季/.test(text)) return 3
   if (/第一季/.test(text)) return 1
@@ -172,7 +171,7 @@ function parseSeason(text: string): number | null {
   if (/第九季/.test(text)) return 9
   if (/第十季/.test(text)) return 10
 
-  // 1. 标准：S01 或 S01E01（V2: >= SEASON_MIN 即 >= 0）
+  // 标准写法：S01 或 S01E01。
   m = text.match(/S(\d+)/i)
   if (m) {
     n = safeParseInt(m[1])
@@ -186,7 +185,7 @@ function parseSeason(text: string): number | null {
     if (n >= SEASON_MIN && n <= SEASON_MAX) return n
   }
 
-  // 3. V2 新增：E0S01 / E1S01 格式（E先于S）
+  // 集数在季数前的写法：E01S01。
   m = text.match(/E(\d+)S(\d+)/i)
   if (m) {
     n = safeParseInt(m[2])
@@ -218,13 +217,13 @@ function parseSeason(text: string): number | null {
 }
 
 /**
- * 从文本中解析集数。V2: 支持小数集号 (E18.5)，仅接受 .5 以避免分辨率误匹配。
+ * 从文本中解析集数，仅接受 .5 小数集号以避免误读分辨率。
  */
 function parseEpisode(text: string): number | null {
   let m: RegExpMatchArray | null
   let n: number
 
-  // 1. 标准：S01E01 / S01E18.5（V2: 仅 .5 小数集号，避免 E01.1080p 被误解析为 E1.108）
+  // 标准写法只接受整数集数或 .5 小数集数。
   m = text.match(/S(\d+)E(\d+(?:\.5)?)/i)
   if (m) {
     const s = safeParseInt(m[1])
@@ -240,7 +239,7 @@ function parseEpisode(text: string): number | null {
     if (s >= SEASON_MIN && s <= SEASON_MAX && n >= 1 && n <= EPISODE_MAX) return n
   }
 
-  // 3. V2 新增：E0S01 / E1S01 格式
+  // 集数在季数前的写法：E01S01。
   m = text.match(/E(\d+)S(\d+)/i)
   if (m) {
     n = safeParseInt(m[1])
@@ -288,15 +287,12 @@ function isSpecial(text: string): boolean {
 }
 
 /**
- * V2 重写：从文件名（及可选的文件夹路径）解析季与集。
+ * 从文件名及可选的文件夹路径解析季与集。
  *
- * 核心改动：
- *   → 文件名中已有明确 SxxExx 时，优先信任文件名季号，不再被文件夹覆盖
- *   → 支持 Season 0
- *   → 若无 S/E 且为 anime 类型，返回 null（后续按电影处理）
+ * 文件名中的季集标记优先于文件夹季号。
  */
 function parseSeasonEpisode(filename: string, folderPath?: string): SEInfo | null {
-  // ── V2 核心改动：文件名有 SxxExx 则直接采纳 ──
+  // 完整季集标记优先于文件夹名称。
   const fileSE = filename.match(/S(\d+)E(\d+(?:\.5)?)/i)
   if (fileSE) {
     const s = safeParseInt(fileSE[1])
@@ -306,7 +302,7 @@ function parseSeasonEpisode(filename: string, folderPath?: string): SEInfo | nul
     }
   }
 
-  // ── V2 新增：E0S01 / E1S01 格式 ──
+  // 兼容集数在季数前的格式。
   const eBeforeS = filename.match(/E(\d+)S(\d+)/i)
   if (eBeforeS) {
     const ep = safeParseInt(eBeforeS[1])
@@ -340,7 +336,6 @@ function parseSeasonEpisode(filename: string, folderPath?: string): SEInfo | nul
 
 /**
  * 从文件名中提取「非正片」类型（PV/Menu/NCOP 等）。
- * V2: 扩展了总集篇、番外等。
  */
 function getExtraType(filename: string): string {
   const m = filename.match(EXTRA_TYPE_REGEX)
@@ -351,8 +346,7 @@ function getExtraType(filename: string): string {
 }
 
 /**
- * V2 增强：从文件名中提取字幕语言标记。
- * 改进：过滤已知字幕组名（DMG 等），避免误识别。
+ * 从字幕文件名提取语言标记，并过滤常见字幕组名。
  */
 function getSubtitleLanguageSuffix(filename: string, ext: string): string {
   if (!SUB_EXTS.has(ext)) return ''
@@ -363,7 +357,6 @@ function getSubtitleLanguageSuffix(filename: string, ext: string): string {
     if (!k) return
     const upper = k.toUpperCase()
 
-    // V2: 过滤字幕组名
     if (FANSUB_NAMES.has(upper)) return
 
     const compound = SUB_LANG_COMPOUND[upper]
@@ -380,7 +373,6 @@ function getSubtitleLanguageSuffix(filename: string, ext: string): string {
     const token = (match[1] || match[2] || '').trim()
     if (!token) continue
     if (token.includes('+')) {
-      // V2: 过滤 "DMG+CHS" 中的 "DMG"
       token.split('+').forEach((s) => {
         const t = s.trim()
         if (t && !FANSUB_NAMES.has(t.toUpperCase()) && !FANSUB_NAMES.has(t)) {
@@ -459,13 +451,7 @@ export const DEFAULT_RENAME_TEMPLATES: Required<RenameTemplates> = {
 }
 
 /**
- * V2 改进的智能重命名。
- *
- * 主要改动：
- *   1. 文件名 SxxExx 优先于文件夹季号
- *   2. 支持 Season 0
- *   3. Anime 无 S/E 时按电影处理（剧场版）
- *   4. 支持小数集号
+ * 根据媒体类型、文件名信息和可选模板生成归档路径。
  */
 export function performSmartRename(
   files: RenameFile[],
@@ -544,13 +530,11 @@ export function performSmartRename(
         vars.season = String(se.season)
         vars.ss = pad2(se.season)
         vars.episode = String(se.episode)
-        // V2: 支持小数集号 — 小数部分直接拼接，不在补零
         vars.ee = Number.isInteger(se.episode)
           ? pad2(se.episode)
           : String(se.episode)
         file.newName = applyTemplate(template, vars)
       } else if (type === 'anime') {
-        // ── V2 新增：anime 无 S/E → 按电影格式（剧场版）──
         const label = year ? `${name} (${year})` : name
         file.newName = `${label}/${label}${extra}${subSuffix}${ext}`
       } else {
@@ -572,7 +556,6 @@ export function performSmartRename(
           : String(se.episode)
         file.newName = `${name}/Season ${se.season}/${name} S${ss}E${ee}${extra}${subSuffix}${ext}`
       } else if (type === 'anime') {
-        // ── V2 新增：anime 无 S/E → 按电影格式（剧场版）──
         const label = year ? `${name} (${year})` : name
         file.newName = `${label}/${label}${extra}${subSuffix}${ext}`
       } else {

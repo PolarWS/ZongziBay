@@ -6,6 +6,7 @@ from typing import List
 import requests
 
 from app.core.config import config
+from app.core.logging_config import exception_summary
 from app.schemas.base import BusinessException, ErrorCode
 from app.schemas.piratebay import PirateBayTorrent
 
@@ -31,7 +32,7 @@ class PirateBayService:
                         value = value.replace("[q]", str(query))
                     params[key] = value
             except Exception as e:
-                logger.error(f"解析 params 模板失败: {self.params_template}, 错误: {e}")
+                logger.warning("海盗湾搜索参数模板解析失败，使用默认参数 error=%s", exception_summary(e))
                 params = {"q": query, "cat": "200"}  # 降级为默认参数
         elif isinstance(self.params_template, dict):
             for k, v in self.params_template.items():
@@ -42,17 +43,18 @@ class PirateBayService:
             params = {"q": query, "cat": "200"}
 
         try:
-            logger.info(f"正在搜索海盗湾，关键词: {query}, URL: {self.base_url}, 参数: {params}")
+            logger.debug("开始海盗湾搜索")
             response = requests.get(self.base_url, params=params)
             response.raise_for_status()
             data = response.json()
 
             # 海盗湾无结果时返回单元素列表 "No results returned"
             if isinstance(data, list) and len(data) == 1 and data[0].get("name") == "No results returned":
-                logger.info("未找到任何结果")
+                logger.debug("海盗湾搜索完成 results=0")
                 return []
 
             results = []
+            skipped = 0
             for item in data:
                 try:
                     item_name = self._fix_name(item.get("name", ""), item.get("username", ""))
@@ -61,14 +63,16 @@ class PirateBayService:
                     # API 不返回 magnet，需根据 info_hash 和 trackers 生成
                     torrent.magnet = self._generate_magnet_link(torrent.info_hash, torrent.name)
                     results.append(torrent)
-                except Exception as e:
-                    logger.warning(f"解析项目失败: {item}. 错误: {e}")
+                except Exception:
+                    skipped += 1
                     continue
-            logger.info(f"搜索完成，找到 {len(results)} 个结果")
+            if skipped:
+                logger.warning("海盗湾搜索跳过无法解析的结果 skipped=%s", skipped)
+            logger.debug("海盗湾搜索完成 results=%s", len(results))
             return results
         except requests.RequestException as e:
-            logger.error(f"搜索海盗湾时发生错误: {e}")
-            raise e
+            logger.warning("海盗湾搜索请求失败 error=%s", exception_summary(e))
+            raise
 
     def _generate_magnet_link(self, info_hash: str, name: str) -> str:
         """生成磁力链接（不含 trackers，trackers 在下载时由 task_service 追加）"""
