@@ -161,6 +161,39 @@ def test_batch_task_keeps_same_named_direct_subtitles_from_different_seasons(
     assert {ft["file_status"] for ft in db.get_file_tasks(task_id)} == {"completed"}
 
 
+def test_batch_task_recovers_missing_direct_link_from_release(tmp_path, monkeypatch, _test_database):
+    import requests
+
+    pack = tmp_path / "subtitles.zip"
+    with zipfile.ZipFile(pack, "w") as archive:
+        archive.writestr("Season 1/E01.zh.srt", "season one")
+        archive.writestr("Season 2/E01.zh.srt", "season two")
+        archive.writestr("unselected.ass", "unselected")
+    entry = AssrtFileListItem(f="Season 2/E01.zh.srt", url="https://sub.example/missing.srt")
+    detail = AssrtSubDetail(id=126, filename="subtitles.zip", url="https://sub.example/subtitles.zip", filelist=[entry])
+    requested_urls = []
+
+    class Downloads(dict):
+        def __getitem__(self, url):
+            requested_urls.append(url)
+            if url == entry.url:
+                response = requests.Response()
+                response.status_code = 404
+                response.raise_for_status()
+            return super().__getitem__(url)
+
+    task_id, library = run_subtitle_task(
+        tmp_path, monkeypatch, detail, [(0, "Show/Renamed.zh.srt")],
+        Downloads({detail.url: pack.read_bytes()}),
+    )
+
+    assert requested_urls == [entry.url, detail.url]
+    assert db.get_download_task_by_id(task_id)["taskStatus"] == "completed"
+    assert {p.relative_to(library).as_posix(): p.read_bytes() for p in library.rglob("*") if p.is_file()} == {
+        "Show/Renamed.zh.srt": b"season two",
+    }
+
+
 def test_batch_task_reports_unreadable_archive(tmp_path, monkeypatch, _test_database):
     detail = AssrtSubDetail(
         id=125,

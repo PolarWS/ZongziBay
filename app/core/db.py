@@ -178,23 +178,25 @@ class Database:
         rows = cur.fetchall()
         return [dict(row) for row in rows]
 
-    def update_task_status(self, task_id: int, status: str, progress: float = None) -> None:
+    def update_task_status(
+        self, task_id: int, status: str, progress: float = None, *, expected_status: str | None = None
+    ) -> bool:
         """更新任务状态和进度"""
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn = self.get_conn()
-        cur = conn.cursor()
-        
+        assignments = ["taskStatus = ?", "updateTime = ?"]
+        params = [status, now]
         if progress is not None:
-             cur.execute(
-                "UPDATE download_task SET taskStatus = ?, taskInfo = ?, updateTime = ? WHERE id = ?",
-                (status, f"{progress:.1f}%", now, task_id),
-            )
-        else:
-            cur.execute(
-                "UPDATE download_task SET taskStatus = ?, updateTime = ? WHERE id = ?",
-                (status, now, task_id),
-            )
+            assignments.append("taskInfo = ?")
+            params.append(f"{progress:.1f}%")
+        where = "id = ?"
+        params.append(task_id)
+        if expected_status is not None:
+            where += " AND taskStatus = ? AND isDelete = 0"
+            params.append(expected_status)
+        cur = conn.execute(f"UPDATE download_task SET {', '.join(assignments)} WHERE {where}", params)
         conn.commit()
+        return cur.rowcount > 0
 
     def insert_file_task(
         self, 

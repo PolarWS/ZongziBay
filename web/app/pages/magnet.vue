@@ -269,9 +269,17 @@ watch(tmdbYear, (v) => {
   if (v) editableYear.value = v
 }, { immediate: true })
 
+let fileListRequest = 0
+
 function loadFileList() {
-  if (isSubtitleMode.value) fetchSubtitleFiles()
-  else if (magnet.value.trim()) fetchFiles()
+  const requestId = ++fileListRequest
+  files.value = []
+  errMsg.value = null
+  history.value = []
+  subtitleDetail.value = null
+  if (isSubtitleMode.value) fetchSubtitleFiles(requestId)
+  else if (magnet.value.trim()) fetchFiles(requestId)
+  else loading.value = false
 }
 
 // 路由 query 变化时重新拉取（例如从字幕页跳转到本页会复用组件）
@@ -314,14 +322,12 @@ const formattedResourceDate = computed(() => {
 const fileBasename = (path: string) => path.split(/[\\/]/).pop() || path
 
 // 解析磁链获取文件列表并初始化勾选与重命名
-const fetchFiles = async () => {
+const fetchFiles = async (requestId: number) => {
   const link = magnet.value.trim()
-  if (!link) return
   loading.value = true
-  errMsg.value = null
-  history.value = []
   try {
     const res = await parseMagnetApiV1MagnetParsePost({ magnet_link: link })
+    if (requestId !== fileListRequest) return
     const code = (res as any)?.code ?? 0
     const msg = (res as any)?.message ?? ''
     const data = (res as any)?.data ?? null
@@ -354,21 +360,23 @@ const fetchFiles = async () => {
         editableYear.value = extractYearFromFiles(files.value)
       }
     }
+  } catch (error) {
+    if (requestId === fileListRequest) {
+      errMsg.value = (error instanceof Error && error.message) || '解析磁力链接失败'
+    }
   } finally {
-    loading.value = false
+    if (requestId === fileListRequest) loading.value = false
   }
 }
 
 // 字幕模式：用 ASSRT 详情接口拉取文件列表（整包 + filelist），不用 qB 解析
-const fetchSubtitleFiles = async () => {
+const fetchSubtitleFiles = async (requestId: number) => {
   const id = subtitleId.value
   if (id == null) return
   loading.value = true
-  errMsg.value = null
-  history.value = []
-  subtitleDetail.value = null
   try {
     const res = await assrtDetail({ id })
+    if (requestId !== fileListRequest) return
     const data = (res as any)?.data ?? null
     if (!data) {
       errMsg.value = (res as any)?.message || '获取字幕详情失败'
@@ -403,8 +411,12 @@ const fetchSubtitleFiles = async () => {
       })
     })
     files.value = list
+  } catch (error) {
+    if (requestId === fileListRequest) {
+      errMsg.value = (error instanceof Error && error.message) || '获取字幕详情失败'
+    }
   } finally {
-    loading.value = false
+    if (requestId === fileListRequest) loading.value = false
   }
 }
 

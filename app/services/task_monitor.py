@@ -127,7 +127,8 @@ class TaskMonitor:
                         logger.warning("下载器客户端不可用，跳过种子任务检查")
                         self._missing_downloader_warned = True
                     continue
-                torrent_info = client.get_torrent_info(torrent_hash)
+                first_submission = task['taskStatus'] == 'fetching_metadata'
+                torrent_info = None if first_submission else client.get_torrent_info(torrent_hash)
                 if not torrent_info:
                     if task['taskStatus'] == 'cancelled':  # 取消后 qB 已删除，正常忽略
                         continue
@@ -141,14 +142,15 @@ class TaskMonitor:
                     # 同时处理 fetching_metadata 任务：新任务首次推送到 qB
                     if task['taskStatus'] in ('downloading', 'pending', 'moving', 'fetching_metadata'):
                         # fetching_metadata 超时检查（超过 5 分钟未成功视为失败）
-                        if task['taskStatus'] == 'fetching_metadata':
+                        if first_submission:
                             try:
                                 from datetime import datetime
                                 created = datetime.strptime(task.get('createTime', ''), '%Y-%m-%d %H:%M:%S')
                                 elapsed = (datetime.now() - created).total_seconds()
                                 if elapsed > 300:  # 5 分钟超时
                                     logger.warning(f"任务 {task['id']} 推送超时 ({elapsed:.0f}s)，标记为失败")
-                                    db.update_task_status(task['id'], 'fetching_metadata_failed')
+                                    if not db.update_task_status(task['id'], 'fetching_metadata_failed', expected_status='fetching_metadata'):
+                                        continue
                                     db.insert_notification(
                                         title="推送失败",
                                         content=f"任务 {task['taskName']} 推送超时，请检查 qBittorrent 连接",
@@ -170,18 +172,22 @@ class TaskMonitor:
                                 file_tasks=file_tasks
                             )
                             if success:
+                                if first_submission and not db.update_task_status(
+                                    task['id'], 'downloading', expected_status='fetching_metadata'
+                                ):
+                                    continue
                                 db.insert_notification(
-                                    title="推送成功" if task['taskStatus'] == 'fetching_metadata' else "任务已自动重推",
-                                    content=f"任务 {task['taskName']} 已推送至 qB" if task['taskStatus'] == 'fetching_metadata' else f"任务 {task['taskName']} 已自动重推下载",
-                                    type=NotificationType.INFO.value if task['taskStatus'] == 'fetching_metadata' else NotificationType.WARNING.value
+                                    title="推送成功" if first_submission else "任务已自动重推",
+                                    content=f"任务 {task['taskName']} 已提交到下载器" if first_submission else f"任务 {task['taskName']} 已自动重推下载",
+                                    type=NotificationType.INFO.value if first_submission else NotificationType.WARNING.value
                                 )
                                 continue
                         except Exception as e:
                             if not isinstance(e, BusinessException):
                                 logger.exception("提交下载任务时发生意外错误 task_id=%s", task['id'])
-                            if task['taskStatus'] == 'fetching_metadata':
-                                # 推送失败暂不标记为 completed/cancelled，等待下次重试（超时机制兜底）
-                                continue
+                        if first_submission:
+                            # 首次推送失败，下轮重试，直到超过推送时限。
+                            continue
 
                     # 无法重推或重推失败，标记为已取消
                     db.update_task_status(task['id'], 'cancelled')

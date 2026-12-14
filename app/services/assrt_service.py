@@ -4,7 +4,9 @@ import os
 import re
 import ssl
 import uuid
+from contextlib import closing
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -148,6 +150,8 @@ def _friendly_net_error(e: Exception) -> str:
     它会被原样塞进通知和接口响应，用户看到只会一头雾水。真实原因仍然由调用方
     写进日志，这里只负责给用户一句结论。
     """
+    if isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code in (404, 410):
+        return "字幕服务器上的下载链接已失效"
     reason: Any = e
     # requests 把底层原因挂在 __cause__ 上，逐层剥到最内层才能认出真实类型
     for _ in range(5):
@@ -352,6 +356,52 @@ def _subtitle_url_candidates(url: str) -> List[str]:
     return [u] * _SUBTITLE_DOWNLOAD_RETRY
 
 
+def _download_subtitle_url(url: str, destination: Path, sub_id: int) -> None:
+    urls = _subtitle_url_candidates(url)
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        partial = Path(temporary) / "download"
+        for attempt, candidate in enumerate(urls, 1):
+            try:
+                with closing(requests.get(candidate, timeout=30, stream=True)) as response:
+                    response.raise_for_status()
+                    with partial.open("wb") as output:
+                        for chunk in response.iter_content(chunk_size=8192):
+                            if chunk:
+                                output.write(chunk)
+                partial.replace(destination)
+                return
+            except requests.RequestException as exc:
+                status = exc.response.status_code if exc.response is not None else None
+                logger.debug("字幕下载尝试失败 sub_id=%s attempt=%s error=%s", sub_id, attempt, exception_summary(exc))
+                if status in (404, 410) or attempt == len(urls):
+                    raise
+
+
+def _download_file_from_release(detail: AssrtSubDetail, archive_url: str, filename: str, destination: Path) -> None:
+    # 只从整包取出已勾选的文件。遇到同名文件时优先匹配完整路径。
+    expected = PurePosixPath(filename.replace("\\", "/"))
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        archive = Path(temporary) / "release"
+        _download_subtitle_url(archive_url, archive, detail.id)
+        unpacked = Path(temporary) / "subtitles"
+        try:
+            entries = extract_subtitle_files(str(archive), str(unpacked))
+        except ArchiveExtractionError:
+            release_name = PurePosixPath((detail.filename or "").replace("\\", "/"))
+            if release_name.name.casefold() == expected.name.casefold() and release_name.suffix.lower() in SUBTITLE_EXTENSIONS:
+                archive.replace(destination)
+                return
+            raise
+
+        paths = [PurePosixPath(entry.relative_path) for entry in entries]
+        matches = [path for path in paths if path.as_posix().casefold() == expected.as_posix().casefold()]
+        if not matches and len(expected.parts) == 1:
+            matches = [path for path in paths if path.name.casefold() == expected.name.casefold()]
+        if len(matches) != 1:
+            raise ArchiveExtractionError("整包内找不到唯一匹配的所选字幕文件")
+        (unpacked / Path(*matches[0].parts)).replace(destination)
+
+
 def _has_sub_id(raw: Any) -> bool:
     """判断一条字幕记录是否带有可用 ID（兼容旧版 fileid 字段）。"""
     if not isinstance(raw, dict):
@@ -544,54 +594,48 @@ class AssrtService:
             os.makedirs(download_dir, exist_ok=True)
         except OSError as e:
             logger.warning("创建字幕下载目录失败 %s: %s", download_dir, e)
+        release_url = (detail.url or "").strip()
+        selected_name = None
         if file_index is not None and detail.filelist:
             idx = int(file_index)
             if idx < 0 or idx >= len(detail.filelist):
                 raise BusinessException(code=ErrorCode.PARAMS_ERROR.code, message="文件索引超出范围")
             entry = detail.filelist[idx]
-            file_url = entry.url
-            filename = entry.f or f"sub_{sub_id}_{idx}.srt"
+            file_url = (entry.url or "").strip()
+            selected_name = entry.f
+            filename = selected_name or f"sub_{sub_id}_{idx}.srt"
         else:
-            file_url = detail.url
+            file_url = release_url
             filename = detail.filename or f"sub_{sub_id}.rar"
-        if not file_url:
+
+        fallback_name = selected_name if release_url and file_url != release_url else None
+        if not file_url and not fallback_name:
             raise BusinessException(code=ErrorCode.OPERATION_ERROR.code, message="无下载链接")
-        filename = os.path.basename(filename) or f"sub_{sub_id}"
-        safe = re.sub(r"[^\w\-. ]", "_", filename).strip() or f"sub_{sub_id}"
+
+        basename = PurePosixPath(filename.replace("\\", "/")).name or f"sub_{sub_id}"
+        safe = re.sub(r"[^\w\-. ]", "_", basename).strip() or f"sub_{sub_id}"
         filename = safe[:200] if len(safe) > 200 else safe
-        saved_path = os.path.join(download_dir, filename)
-        urls = _subtitle_url_candidates(file_url)
-        last_err: Optional[Exception] = None
-        for attempt, url in enumerate(urls, 1):
-            try:
-                r = requests.get(url, timeout=30, stream=True)
-                r.raise_for_status()
-                with open(saved_path, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-                if attempt > 1:
-                    logger.debug("字幕下载重试成功 sub_id=%s file_index=%s attempt=%s", sub_id, file_index, attempt)
-                return os.path.abspath(saved_path), filename
-            except requests.RequestException as e:
-                last_err = e
-                logger.debug("字幕下载尝试失败 sub_id=%s file_index=%s attempt=%s error=%s",
-                             sub_id, file_index, attempt, exception_summary(e))
-                # 半途失败可能留下不完整文件，删掉再来
-                if os.path.exists(saved_path):
-                    try:
-                        os.remove(saved_path)
-                    except OSError:
-                        pass
-                continue
-            except OSError as e:
-                logger.warning("字幕写入失败 %s: %s", saved_path, e)
-                raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=f"保存失败: {e}")
-        logger.warning("字幕下载失败 sub_id=%s file_index=%s attempts=%s error=%s",
-                       sub_id, file_index, len(urls), exception_summary(last_err) if last_err else "无可用下载地址")
-        raise BusinessException(
-            code=ErrorCode.SYSTEM_ERROR.code, message=_friendly_net_error(last_err)
-        )
+        saved_path = Path(download_dir).absolute() / filename
+        try:
+            if file_url:
+                try:
+                    _download_subtitle_url(file_url, saved_path, sub_id)
+                    return str(saved_path), filename
+                except requests.HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    if not fallback_name or status not in (404, 410):
+                        raise
+            if fallback_name:
+                _download_file_from_release(detail, release_url, fallback_name, saved_path)
+            return str(saved_path), filename
+        except requests.RequestException as exc:
+            logger.warning("字幕下载失败 sub_id=%s file_index=%s error=%s", sub_id, file_index, exception_summary(exc))
+            raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=_friendly_net_error(exc)) from exc
+        except ArchiveExtractionError as exc:
+            raise BusinessException(code=ErrorCode.OPERATION_ERROR.code, message=str(exc)) from exc
+        except OSError as exc:
+            logger.warning("字幕写入失败 %s: %s", saved_path, exc)
+            raise BusinessException(code=ErrorCode.SYSTEM_ERROR.code, message=f"保存失败: {exc}") from exc
 
     def _create_subtitle_download_task_with_detail(
         self,

@@ -83,11 +83,6 @@ class TaskService:
                 logger.debug("复用活跃下载任务 task_id=%s", active_task['id'])
                 return active_task['id']
 
-            # 2. 检查 qBittorrent 中是否已存在该任务
-            existing_info = self.qb_client.get_torrent_info(torrent_hash)
-            if existing_info:
-                logger.debug("下载器已有该种子 hash=%s status=%r", torrent_hash, existing_info.get('state'))
-
         # 3. 确定路径
         if request.type == 'tv':
             default_source = config.get("paths.tv_download_path", "/dl/tv")
@@ -121,16 +116,13 @@ class TaskService:
         # 4. 立即写入 DB（状态：获取下载信息），不等待 qB 推送 —— 由 task_monitor 异步处理
         conn = db.get_conn()
         try:
-            # 若 qB 中已存在，直接以 downloading 录入
-            initial_status = "downloading" if (torrent_hash and self.qb_client.get_torrent_info(torrent_hash)) else "fetching_metadata"
-
             task_id = db.insert_download_task(
                 taskName=request.taskName,
                 taskInfo=request.taskInfo,
                 sourceUrl=request.sourceUrl,
                 sourcePath=source_path,
                 targetPath=target_path,
-                taskStatus=initial_status,
+                taskStatus="fetching_metadata",
                 commit=False
             )
             if request.file_tasks:
@@ -145,14 +137,8 @@ class TaskService:
                     )
 
             conn.commit()
-            logger.info("下载任务已创建 task_id=%s status=%s files=%s",
-                        task_id, initial_status, len(request.file_tasks or []))
-
-            if initial_status == "downloading":
-                # qB 中已存在，直接推送文件过滤
-                db.insert_notification(title="添加任务成功", content=f"任务 {request.taskName} 已开始下载", type=NotificationType.SUCCESS.value)
-            else:
-                db.insert_notification(title="任务已创建", content=f"任务 {request.taskName} 正在推送到 qB…", type=NotificationType.INFO.value)
+            logger.info("下载任务已创建 task_id=%s files=%s", task_id, len(request.file_tasks or []))
+            db.insert_notification(title="任务已创建", content=f"任务 {request.taskName} 正在提交到下载器…", type=NotificationType.INFO.value)
             return task_id
 
         except Exception as e:
@@ -165,43 +151,35 @@ class TaskService:
     def push_to_downloader(self, task_id: int, source_url: str, source_path: str, torrent_hash: str = None, file_tasks: list = None) -> bool:
         """推送任务到下载器，不处理 DB 事务"""
         try:
-            # 如果之前已经检测到任务存在，则跳过 add_torrent
-            is_new_task = True
             if not torrent_hash and source_url.startswith("magnet:?"):
                 match = re.search(r'xt=urn:btih:([a-zA-Z0-9]+)', source_url)
                 if match:
                     torrent_hash = normalize_info_hash(match.group(1))
 
-            if torrent_hash:
-                 existing_info = self.qb_client.get_torrent_info(torrent_hash)
-                 if existing_info:
-                     logger.debug("下载器已有任务 task_id=%s hash=%s", task_id, torrent_hash)
-                     is_new_task = False
-                     
-                     # 如果现有任务路径不一致，尝试更新路径
-                     existing_save_path = existing_info.get('save_path', '')
-                     if existing_save_path and source_path and self._norm_path(existing_save_path) != self._norm_path(source_path):
-                         logger.debug("尝试更新下载目录 task_id=%s source=%r target=%r", task_id, existing_save_path, source_path)
-                         try:
-                             self.qb_client.set_location(torrent_hash, source_path)
-                         except Exception as e:
-                             logger.warning("更新下载目录失败 task_id=%s error=%s", task_id, exception_summary(e))
+            existing_info = self.qb_client.get_torrent_info(torrent_hash) if torrent_hash else None
+            if existing_info:
+                existing_save_path = existing_info.get("save_path")
+                capabilities = getattr(self.qb_client, "capabilities", None)
+                if (existing_save_path and source_path
+                        and self._norm_path(existing_save_path) != self._norm_path(source_path)
+                        and getattr(capabilities, "supports_set_location", True)):
+                    ensure_download_dir(source_path)
+                    if not self.qb_client.set_location(torrent_hash, source_path):
+                        raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="无法更新下载目录")
 
-                     # 如果需要过滤文件，即使是旧任务也尝试重新设置优先级
-                     # 任务已存在且元数据已就绪，不依赖"暂停拉元数据"，只需后端支持文件选择
-                     if file_tasks and self._supports_file_selection():
-                         try:
-                             self._filter_torrent_files(torrent_hash, file_tasks)
-                         except Exception as e:
-                             logger.warning("现有任务文件筛选失败 task_id=%s error=%s", task_id, exception_summary(e))
-                     
-                     # 无论是否过滤文件，都确保任务处于运行状态
-                     try:
-                         self.qb_client.resume_torrents(torrent_hash)
-                     except Exception as e:
-                         logger.warning("恢复现有任务失败 task_id=%s error=%s", task_id, exception_summary(e))
-
-            if is_new_task:
+                runtime_filter = self._supports_runtime_file_selection()
+                can_filter = (
+                    bool(file_tasks) and self._supports_file_selection()
+                    and (self._supports_paused_metadata() or runtime_filter)
+                )
+                resume_first = can_filter and runtime_filter and not existing_info.get("total_size")
+                if resume_first and not self.qb_client.resume_torrents(torrent_hash):
+                    raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="无法恢复下载任务")
+                if can_filter:
+                    self._filter_torrent_files(torrent_hash, file_tasks)
+                if not resume_first and not self.qb_client.resume_torrents(torrent_hash):
+                    raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="无法恢复下载任务")
+            else:
                 # 能力感知：需要选文件时，按后端能力决定流程。
                 supports_paused_metadata = self._supports_paused_metadata()
                 can_select_files = bool(file_tasks) and self._supports_file_selection()
@@ -248,7 +226,7 @@ class TaskService:
                         logger.warning("下载任务文件筛选失败 task_id=%s error=%s", task_id, exception_summary(e))
                         raise BusinessException(code=ErrorCode.OPERATION_ERROR, message=f"过滤文件失败: {e}")
 
-            logger.info("下载任务已提交 task_id=%s backend=%s reused=%s", task_id, downloader_manager.active, not is_new_task)
+            logger.info("下载任务已提交 task_id=%s backend=%s reused=%s", task_id, downloader_manager.active, bool(existing_info))
             return True
         except Exception as e:
             logger.debug("提交下载任务失败 task_id=%s backend=%s error=%s",
@@ -431,10 +409,12 @@ class TaskService:
             else:
                 ids_to_skip.append(idx)
 
-        if ids_to_skip:
-            self.qb_client.set_file_priority(torrent_hash, ids_to_skip, 0)
-        if ids_to_download:
-            self.qb_client.set_file_priority(torrent_hash, ids_to_download, 1)
+        if not ids_to_download:
+            raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="下载器中没有匹配到勾选的文件")
+        if not self.qb_client.set_file_priority(torrent_hash, ids_to_download, 1):
+            raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="无法在下载器中勾选文件")
+        if ids_to_skip and not self.qb_client.set_file_priority(torrent_hash, ids_to_skip, 0):
+            raise BusinessException(code=ErrorCode.OPERATION_ERROR, message="无法在下载器中取消勾选文件")
         logger.debug("种子文件优先级已设置 hash=%s download=%s skipped=%s",
                      torrent_hash, len(ids_to_download), len(ids_to_skip))
 
